@@ -1,0 +1,713 @@
+# -*- coding: utf-8 -*-
+"""
+八姐·煎蛋极简看盘面板 — 核心行情拉取与量化计算引擎
+严格按 23 集课程蒸馏口径：
+1. 大盘量能总开关：两市合并成交额（1.7万亿警戒 / 2.1万亿攻击 / 2.5万亿压力）+ 13/55均量线 + 全A涨跌家数
+2. 全行业 ETF EXPMA(7, 50) 金叉雷达：总成交额排序、剔除低流动性防钓鱼品种，高亮刚金叉/多头向上
+3. 10日最大真阴量“异动量快速收复”扫描器：剔除假阴线，10日内站上最高价 + EXPMA(7)拐头，给出触发价与异动量最低价硬止损
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import akshare as ak
+import numpy as np
+import pandas as pd
+
+from universe import BROKER_CODES, ETF_UNIVERSE, STOCK_UNIVERSE
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+}
+
+_CACHE: Dict[str, Tuple[float, Any]] = {}
+CACHE_TTL_SEC = 180
+_KLINE_SEM = threading.Semaphore(10)
+_KLINE_CACHE_DIR = Path(__file__).resolve().parent / ".cache_kline"
+_KLINE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _cache_get(key: str) -> Optional[Any]:
+    item = _CACHE.get(key)
+    if item and (time.time() - item[0]) < CACHE_TTL_SEC:
+        return item[1]
+    return None
+
+
+def _cache_set(key: str, val: Any) -> Any:
+    _CACHE[key] = (time.time(), val)
+    return val
+
+
+def normalize_symbol(raw: str) -> Optional[str]:
+    s = raw.strip().lower()
+    if not s:
+        return None
+    if s.startswith(("sh", "sz")) and len(s) == 8 and s[2:].isdigit():
+        return s
+    if len(s) == 6 and s.isdigit():
+        if s.startswith(("5", "6", "9")):
+            return f"sh{s}"
+        if s.startswith(("0", "1", "2", "3")):
+            return f"sz{s}"
+    return None
+
+
+def fetch_tx_quotes(symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+    result: Dict[str, Dict[str, Any]] = {}
+    batch_size = 60
+    batches = [symbols[i : i + batch_size] for i in range(0, len(symbols), batch_size)]
+
+    def _fetch_batch(batch: List[str]) -> Dict[str, Dict[str, Any]]:
+        url = "https://qt.gtimg.cn/q=" + ",".join(batch)
+        local_res: Dict[str, Dict[str, Any]] = {}
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(url, headers=HEADERS)
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    text = resp.read().decode("gbk", errors="ignore")
+                for line in text.strip().splitlines():
+                    if "=" not in line:
+                        continue
+                    lhs, rhs = line.split("=", 1)
+                    sym = lhs.replace("v_", "").strip()
+                    parts = rhs.strip('"; ').split("~")
+                    if len(parts) < 38:
+                        continue
+                    try:
+                        price = float(parts[3]) if parts[3] else 0.0
+                        prev_close = float(parts[4]) if parts[4] else 0.0
+                        open_p = float(parts[5]) if parts[5] else 0.0
+                        high_p = float(parts[33]) if parts[33] else price
+                        low_p = float(parts[34]) if parts[34] else price
+                        chg_pct = float(parts[32]) if parts[32] else 0.0
+                        amount_wan = float(parts[37]) if parts[37] else 0.0
+                        float_mv_yi = float(parts[44]) if len(parts) > 44 and parts[44] else 0.0
+                        local_res[sym] = {
+                            "symbol": sym,
+                            "code": parts[2],
+                            "name": parts[1],
+                            "price": price,
+                            "prev_close": prev_close,
+                            "open": open_p,
+                            "high": high_p,
+                            "low": low_p,
+                            "chg_pct": chg_pct,
+                            "amount_yi": round(amount_wan / 10000.0, 2),
+                            "float_mv_yi": round(float_mv_yi, 1),
+                        }
+                    except ValueError:
+                        continue
+                return local_res
+            except Exception:
+                if attempt < 2:
+                    time.sleep(0.4 * (attempt + 1))
+        return local_res
+
+    if len(batches) <= 2:
+        for b in batches:
+            result.update(_fetch_batch(b))
+    else:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for d in ex.map(_fetch_batch, batches):
+                result.update(d)
+    return result
+
+
+def _fetch_sina_kline(symbol: str, days: int = 120) -> Optional[pd.DataFrame]:
+    url = (
+        f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+        f"CN_MarketData.getKLineData?symbol={symbol}&scale=240&ma=no&datalen={days}"
+    )
+    try:
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if not rows or len(rows) < 15:
+            return None
+        parsed = [
+            {
+                "date": str(r["day"]),
+                "open": float(r["open"]),
+                "close": float(r["close"]),
+                "high": float(r["high"]),
+                "low": float(r["low"]),
+                "volume": float(r["volume"]),
+            }
+            for r in rows
+        ]
+        return pd.DataFrame(parsed)
+    except Exception:
+        return None
+
+
+def fetch_tx_kline(symbol: str, days: int = 120, allow_cache: bool = True) -> Optional[pd.DataFrame]:
+    today_tag = datetime.now().strftime("%Y%m%d")
+    cache_file = _KLINE_CACHE_DIR / f"{today_tag}_{symbol}_{days}.json"
+    if allow_cache and cache_file.exists():
+        try:
+            data = json.loads(cache_file.read_text(encoding="utf-8"))
+            if data and len(data) >= 15:
+                return pd.DataFrame(data)
+        except Exception:
+            pass
+
+    url = f"https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={symbol},day,,,{days},qfq"
+    df_out: Optional[pd.DataFrame] = None
+    with _KLINE_SEM:
+        for attempt in range(2):
+            try:
+                req = urllib.request.Request(url, headers=HEADERS)
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                node = data.get("data", {}).get(symbol, {})
+                rows = node.get("qfqday") or node.get("day")
+                if not rows or len(rows) < 15:
+                    break
+                parsed = []
+                for r in rows:
+                    if len(r) < 6:
+                        continue
+                    parsed.append(
+                        {
+                            "date": str(r[0]),
+                            "open": float(r[1]),
+                            "close": float(r[2]),
+                            "high": float(r[3]),
+                            "low": float(r[4]),
+                            "volume": float(r[5]),
+                        }
+                    )
+                if parsed:
+                    df_out = pd.DataFrame(parsed)
+                    break
+            except Exception:
+                if attempt == 0:
+                    time.sleep(0.2)
+
+    if df_out is None:
+        with _KLINE_SEM:
+            df_out = _fetch_sina_kline(symbol, days)
+
+    if df_out is not None and len(df_out) >= 15:
+        try:
+            cache_file.write_text(
+                df_out.to_json(orient="records", force_ascii=False), encoding="utf-8"
+            )
+        except Exception:
+            pass
+    return df_out
+
+
+def calc_expma(series: pd.Series, span: int) -> pd.Series:
+    return series.ewm(span=span, adjust=False).mean()
+
+
+def get_market_switch(force: bool = False) -> Dict[str, Any]:
+    if not force:
+        cached = _cache_get("market_switch")
+        if cached:
+            return cached
+
+    quotes = fetch_tx_quotes(["sh000001", "sz399001", "sz399006", "sh000688", "sh000016"])
+    sh_df = fetch_tx_kline("sh000001", 120)
+    sz_df = fetch_tx_kline("sz399001", 120)
+
+    sh_amt_yi = quotes.get("sh000001", {}).get("amount_yi", 0.0)
+    sz_amt_yi = quotes.get("sz399001", {}).get("amount_yi", 0.0)
+    total_amount_wan_yi = round((sh_amt_yi + sz_amt_yi) / 10000.0, 2)
+
+    ma13_status = "数据不足"
+    vol_above_13 = False
+    vol_above_55 = False
+    ma13_above_55 = False
+    vol_ratio_13 = 0.0
+    vol_ratio_55 = 0.0
+    trade_date = datetime.now().strftime("%Y-%m-%d")
+
+    if sh_df is not None and sz_df is not None:
+        m = pd.merge(
+            sh_df[["date", "volume"]],
+            sz_df[["date", "volume"]],
+            on="date",
+            suffixes=("_sh", "_sz"),
+        )
+        m["total_vol"] = m["volume_sh"] + m["volume_sz"]
+        m["ma13"] = m["total_vol"].rolling(13).mean()
+        m["ma55"] = m["total_vol"].rolling(55).mean()
+        if len(m) >= 55:
+            last = m.iloc[-1]
+            trade_date = str(last["date"])
+            v_now = float(last["total_vol"])
+            v13 = float(last["ma13"])
+            v55 = float(last["ma55"])
+            vol_above_13 = v_now >= v13
+            vol_above_55 = v_now >= v55
+            ma13_above_55 = v13 >= v55
+            vol_ratio_13 = round(v_now / v13, 2) if v13 > 0 else 0.0
+            vol_ratio_55 = round(v_now / v55, 2) if v55 > 0 else 0.0
+            if vol_above_13 and vol_above_55 and ma13_above_55:
+                ma13_status = "多头放量（量>13>55）"
+            elif vol_above_13 and vol_above_55:
+                ma13_status = "双线之上（量压13/55）"
+            elif not vol_above_13 and not vol_above_55:
+                ma13_status = "双线之下（缩量弱势）"
+            else:
+                ma13_status = "均量线缠绕震荡"
+
+    up_cnt, down_cnt, flat_cnt, limit_up, limit_down, activity = 0, 0, 0, 0, 0, ""
+    stat_time = trade_date
+    try:
+        df_legu = ak.stock_market_activity_legu()
+        kv = dict(zip(df_legu["item"], df_legu["value"]))
+        up_cnt = int(float(kv.get("上涨", 0)))
+        down_cnt = int(float(kv.get("下跌", 0)))
+        flat_cnt = int(float(kv.get("平盘", 0)))
+        limit_up = int(float(kv.get("涨停", 0)))
+        limit_down = int(float(kv.get("跌停", 0)))
+        activity = str(kv.get("活跃度", ""))
+        stat_time = str(kv.get("统计日期", trade_date))
+    except Exception:
+        pass
+
+    if total_amount_wan_yi >= 2.1 and vol_above_13:
+        regime_level = "attack"
+        regime_label = "放量攻击开启"
+        regime_hint = "成交额站上 2.1 万亿攻击线且放量，可积极跟随强势 ETF 与突破结构。"
+    elif total_amount_wan_yi >= 1.7:
+        regime_level = "neutral"
+        regime_label = "震荡控仓区间"
+        regime_hint = "成交额位于 1.7–2.1 万亿震荡带，轻仓试错（≤30%），严控节奏不追高。"
+    else:
+        regime_level = "warning"
+        regime_label = "缩量警戒防守"
+        regime_hint = "成交额跌破 1.7 万亿警戒线，哑铃举不动，优先减仓/空仓，只看超跌坑内快速收复。"
+
+    indices = []
+    for sym, label in [
+        ("sh000001", "上证指数"),
+        ("sz399001", "深证成指"),
+        ("sz399006", "创业板指"),
+        ("sh000688", "科创50"),
+        ("sh000016", "上证50"),
+    ]:
+        q = quotes.get(sym, {})
+        indices.append(
+            {
+                "symbol": sym,
+                "name": label,
+                "price": q.get("price", 0.0),
+                "chg_pct": q.get("chg_pct", 0.0),
+                "amount_yi": q.get("amount_yi", 0.0),
+            }
+        )
+
+    out = {
+        "trade_date": trade_date,
+        "stat_time": stat_time,
+        "total_amount_wan_yi": total_amount_wan_yi,
+        "thresholds": {"warning": 1.7, "attack": 2.1, "pressure": 2.5},
+        "ma13_55": {
+            "status": ma13_status,
+            "vol_above_13": vol_above_13,
+            "vol_above_55": vol_above_55,
+            "ma13_above_55": ma13_above_55,
+            "vol_ratio_13": vol_ratio_13,
+            "vol_ratio_55": vol_ratio_55,
+        },
+        "breadth": {
+            "up": up_cnt,
+            "down": down_cnt,
+            "flat": flat_cnt,
+            "limit_up": limit_up,
+            "limit_down": limit_down,
+            "activity": activity,
+        },
+        "regime": {
+            "level": regime_level,
+            "label": regime_label,
+            "hint": regime_hint,
+        },
+        "indices": indices,
+    }
+    if ma13_status != "数据不足" and total_amount_wan_yi > 0:
+        _cache_set("market_switch", out)
+    return out
+
+
+def analyze_kline_metrics(
+    df: pd.DataFrame, live_quote: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    df = df.copy()
+    if live_quote and live_quote.get("price", 0) > 0:
+        last_idx = df.index[-1]
+        df.loc[last_idx, "close"] = live_quote["price"]
+        if live_quote.get("high", 0) > 0:
+            df.loc[last_idx, "high"] = max(float(df.loc[last_idx, "high"]), live_quote["high"])
+        if live_quote.get("low", 0) > 0:
+            df.loc[last_idx, "low"] = min(float(df.loc[last_idx, "low"]), live_quote["low"])
+
+    df["exp7"] = calc_expma(df["close"], 7)
+    df["exp50"] = calc_expma(df["close"], 50)
+    df["prev_close"] = df["close"].shift(1)
+
+    last = df.iloc[-1]
+    prev = df.iloc[-2]
+    exp7_now = float(last["exp7"])
+    exp50_now = float(last["exp50"])
+    exp7_prev = float(prev["exp7"])
+    exp7_up = exp7_now > exp7_prev
+
+    recent_golden = False
+    if len(df) >= 55:
+        for back in range(0, 3):
+            idx = len(df) - 1 - back
+            if idx >= 1:
+                if (df.iloc[idx]["exp7"] >= df.iloc[idx]["exp50"]) and (
+                    df.iloc[idx - 1]["exp7"] < df.iloc[idx - 1]["exp50"]
+                ):
+                    recent_golden = True
+                    break
+
+    if recent_golden and exp7_up:
+        etf_state = "golden_cross"
+        etf_state_label = "刚金叉"
+    elif exp7_now > exp50_now and exp7_up:
+        etf_state = "bull_up"
+        etf_state_label = "多头向上"
+    elif exp7_now > exp50_now:
+        etf_state = "bull_flat"
+        etf_state_label = "多头震荡"
+    else:
+        etf_state = "bear"
+        etf_state_label = "未金叉"
+
+    recovery_hit = None
+    if len(df) >= 25:
+        n = len(df)
+        curr_close = float(df.iloc[-1]["close"])
+        curr_high = float(df.iloc[-1]["high"])
+        search_start = max(10, n - 11)
+        search_end = n - 1
+        window = df.iloc[search_start:search_end]
+        if len(window) > 0:
+            max_vol_pos = window["volume"].idxmax()
+            bar = df.loc[max_vol_pos]
+            days_ago = (n - 1) - int(max_vol_pos)
+
+            prior_10_start = max(0, int(max_vol_pos) - 9)
+            is_10d_max_vol = float(bar["volume"]) >= float(
+                df.iloc[prior_10_start : int(max_vol_pos) + 1]["volume"].max()
+            )
+
+            is_real_yin = (float(bar["close"]) < float(bar["open"])) and (
+                pd.notna(bar["prev_close"]) and float(bar["close"]) < float(bar["prev_close"])
+            )
+
+            ab_high = float(bar["high"])
+            ab_low = float(bar["low"])
+            ab_date = str(bar["date"])
+
+            after_slice = df.iloc[int(max_vol_pos) + 1 :]
+            never_broke_low = bool((after_slice["close"] >= ab_low * 0.995).all())
+
+            recovered_now = curr_close >= ab_high or curr_high >= ab_high
+            prev_recovered_days = int((after_slice.iloc[:-1]["close"] >= ab_high).sum()) if len(after_slice) > 1 else 0
+
+            if (
+                is_10d_max_vol
+                and is_real_yin
+                and (1 <= days_ago <= 10)
+                and never_broke_low
+                and recovered_now
+                and exp7_up
+                and prev_recovered_days <= 3
+            ):
+                stop_dist_pct = round((curr_close - ab_low) / curr_close * 100.0, 2) if curr_close > 0 else 0.0
+                recovery_hit = {
+                    "price": round(curr_close, 3),
+                    "recovery_days": days_ago,
+                    "trigger_high": round(ab_high, 3),
+                    "stop_low": round(ab_low, 3),
+                    "stop_dist_pct": stop_dist_pct,
+                    "ab_date": ab_date,
+                    "close_recovered": curr_close >= ab_high,
+                }
+
+    return {
+        "exp7": round(exp7_now, 3),
+        "exp50": round(exp50_now, 3),
+        "exp7_up": exp7_up,
+        "etf_state": etf_state,
+        "etf_state_label": etf_state_label,
+        "recovery": recovery_hit,
+    }
+
+
+def get_etf_radar(min_amount_yi: float = 0.5, force: bool = False) -> Dict[str, Any]:
+    cache_key = f"etf_radar_{min_amount_yi}"
+    if not force:
+        cached = _cache_get(cache_key)
+        if cached:
+            return cached
+
+    symbols = [x[0] for x in ETF_UNIVERSE]
+    meta_map = {x[0]: {"sector": x[1], "alias": x[2]} for x in ETF_UNIVERSE}
+    quotes = fetch_tx_quotes(symbols)
+
+    ranked = []
+    filtered_out = 0
+    for sym in symbols:
+        q = quotes.get(sym)
+        if not q or q["price"] <= 0:
+            continue
+        if q["amount_yi"] < min_amount_yi:
+            filtered_out += 1
+            continue
+        ranked.append(q)
+    ranked.sort(key=lambda x: x["amount_yi"], reverse=True)
+
+    items: List[Dict[str, Any]] = []
+
+    def _worker(q: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        sym = q["symbol"]
+        df = fetch_tx_kline(sym, 120)
+        if df is None:
+            return None
+        m = analyze_kline_metrics(df, live_quote=q)
+        return {
+            "symbol": sym,
+            "code": q["code"],
+            "name": meta_map[sym]["alias"],
+            "sector": meta_map[sym]["sector"],
+            "price": round(q["price"], 3),
+            "chg_pct": round(q["chg_pct"], 2),
+            "amount_yi": q["amount_yi"],
+            "exp7": m["exp7"],
+            "exp50": m["exp50"],
+            "state": m["etf_state"],
+            "state_label": m["etf_state_label"],
+            "recovery": m["recovery"],
+        }
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        futs = [ex.submit(_worker, q) for q in ranked]
+        for f in as_completed(futs):
+            res = f.result()
+            if res:
+                items.append(res)
+
+    order_rank = {"golden_cross": 0, "bull_up": 1, "bull_flat": 2, "bear": 3}
+    items.sort(key=lambda x: (order_rank.get(x["state"], 9), -x["amount_yi"]))
+
+    strong = [x for x in items if x["state"] in ("golden_cross", "bull_up")]
+    weak = [x for x in items if x["state"] not in ("golden_cross", "bull_up")]
+    etf_recoveries = [
+        {
+            "symbol": x["symbol"],
+            "code": x["code"],
+            "name": x["name"],
+            "sector": x["sector"],
+            "chg_pct": x["chg_pct"],
+            "amount_yi": x["amount_yi"],
+            **x["recovery"],
+        }
+        for x in items
+        if x["recovery"] is not None
+    ]
+    etf_recoveries.sort(key=lambda x: (x["recovery_days"], -x["amount_yi"]))
+
+    out = {
+        "total_scanned": len(items),
+        "filtered_low_liquidity": filtered_out,
+        "min_amount_yi": min_amount_yi,
+        "strong_count": len(strong),
+        "golden_cross_count": sum(1 for x in strong if x["state"] == "golden_cross"),
+        "strong": strong,
+        "weak": weak,
+        "etf_recoveries": etf_recoveries,
+    }
+    return _cache_set(cache_key, out)
+
+
+_CONSTITUENT_CACHE: Dict[str, Tuple[float, List[str]]] = {}
+
+
+def _get_csindex_symbols(index_code: str) -> List[str]:
+    now = time.time()
+    cached = _CONSTITUENT_CACHE.get(index_code)
+    if cached and (now - cached[0]) < 86400:
+        return cached[1]
+    try:
+        df = ak.index_stock_cons_csindex(symbol=index_code)
+        syms: List[str] = []
+        for raw in df["成分券代码"].astype(str).tolist():
+            ns = normalize_symbol(raw)
+            if ns:
+                syms.append(ns)
+        if syms:
+            _CONSTITUENT_CACHE[index_code] = (now, syms)
+            return syms
+    except Exception:
+        pass
+    return []
+
+
+def _is_stock_eligible(q: Dict[str, Any], max_float_mv_yi: float = 200.0) -> bool:
+    if not q or q.get("price", 0) <= 0:
+        return False
+    code = str(q.get("code", ""))
+    name = str(q.get("name", ""))
+    if code.startswith("9"):
+        return False
+    if "ST" in name.upper():
+        return False
+    if code in BROKER_CODES or "证券" in name:
+        return False
+    mv = float(q.get("float_mv_yi", 0.0))
+    if mv <= 0 or mv >= max_float_mv_yi:
+        return False
+    return True
+
+
+def _get_pool_symbols(mode: str) -> Tuple[List[str], str]:
+    if mode == "hs300":
+        syms = _get_csindex_symbols("000300") or list(STOCK_UNIVERSE)
+        quotes = fetch_tx_quotes(syms)
+        valid = [q for q in quotes.values() if _is_stock_eligible(q)]
+        valid.sort(key=lambda x: x.get("amount_yi", 0.0), reverse=True)
+        return [x["symbol"] for x in valid], "沪深300(<200亿/去券商ST)"
+    if mode == "zz500":
+        syms = _get_csindex_symbols("000905") or list(STOCK_UNIVERSE)
+        quotes = fetch_tx_quotes(syms)
+        valid = [q for q in quotes.values() if _is_stock_eligible(q)]
+        valid.sort(key=lambda x: x.get("amount_yi", 0.0), reverse=True)
+        return [x["symbol"] for x in valid], "中证500(<200亿/去券商ST)"
+    if mode == "top300":
+        all_syms: List[str] = []
+        seen = set()
+        for code in ("000300", "000905", "000852"):
+            for s in _get_csindex_symbols(code):
+                if s not in seen:
+                    seen.add(s)
+                    all_syms.append(s)
+        if not all_syms:
+            all_syms = list(STOCK_UNIVERSE)
+        quotes = fetch_tx_quotes(all_syms)
+        valid = [q for q in quotes.values() if _is_stock_eligible(q)]
+        valid.sort(key=lambda x: x.get("amount_yi", 0.0), reverse=True)
+        top_syms = [x["symbol"] for x in valid[:300]]
+        return top_syms, f"全A主流{len(valid)}只合格→Top{len(top_syms)}(<200亿/去券商ST/9)"
+    quotes = fetch_tx_quotes(list(STOCK_UNIVERSE))
+    valid = [q for q in quotes.values() if _is_stock_eligible(q)]
+    return [x["symbol"] for x in valid], "人气代表股池(<200亿/去券商ST)"
+
+
+def scan_abnormal_recovery(
+    mode: str = "top300", custom_codes: Optional[List[str]] = None, force: bool = False
+) -> Dict[str, Any]:
+    if mode == "etf":
+        etf_data = get_etf_radar(force=force)
+        return {
+            "mode": "etf",
+            "pool_label": "高流动性行业ETF池",
+            "scanned_count": etf_data["total_scanned"],
+            "hit_count": len(etf_data["etf_recoveries"]),
+            "hits": etf_data["etf_recoveries"],
+        }
+
+    if mode == "custom" and custom_codes:
+        symbols = []
+        for raw in custom_codes:
+            ns = normalize_symbol(raw)
+            if ns and ns not in symbols:
+                symbols.append(ns)
+        pool_label = "自定义代码池"
+        cache_key = None
+    else:
+        cache_key = f"scan_{mode}"
+        if not force:
+            cached = _cache_get(cache_key)
+            if cached:
+                return cached
+        symbols, pool_label = _get_pool_symbols(mode)
+
+    quotes = fetch_tx_quotes(symbols)
+    hits: List[Dict[str, Any]] = []
+
+    def _worker(sym: str) -> Optional[Dict[str, Any]]:
+        q = quotes.get(sym)
+        if not q or q["price"] <= 0:
+            return None
+        df = fetch_tx_kline(sym, 80)
+        if df is None:
+            return None
+        m = analyze_kline_metrics(df, live_quote=q)
+        if m["recovery"] is None:
+            return None
+        return {
+            "symbol": sym,
+            "code": q["code"],
+            "name": q["name"],
+            "chg_pct": round(q["chg_pct"], 2),
+            "amount_yi": q["amount_yi"],
+            "float_mv_yi": q.get("float_mv_yi", 0.0),
+            **m["recovery"],
+        }
+
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        futs = [ex.submit(_worker, s) for s in symbols]
+        for f in as_completed(futs):
+            res = f.result()
+            if res:
+                hits.append(res)
+
+    hits.sort(key=lambda x: (x["recovery_days"], -x["amount_yi"]))
+    out = {
+        "mode": mode,
+        "pool_label": pool_label,
+        "scanned_count": len(symbols),
+        "hit_count": len(hits),
+        "hits": hits,
+    }
+    if cache_key:
+        _cache_set(cache_key, out)
+    return out
+
+
+def build_skill_brief(market: Dict[str, Any], etf: Dict[str, Any], scan: Dict[str, Any]) -> str:
+    b = market["breadth"]
+    m13 = market["ma13_55"]
+    lines = [
+        f"请用 `bajie-jiandan` Skill 帮我复核今日（{market['trade_date']}）盘面与候选计划：",
+        "",
+        "### 一、大盘量能总开关",
+        f"- 两市成交额：**{market['total_amount_wan_yi']} 万亿**（警戒线 1.7 / 攻击线 2.1 / 压力线 2.5）",
+        f"- 13/55 均量线：**{m13['status']}**（量/MA13={m13['vol_ratio_13']}，量/MA55={m13['vol_ratio_55']}）",
+        f"- 全 A 涨跌家数：上涨 {b['up']} / 下跌 {b['down']} / 涨停 {b['limit_up']} / 跌停 {b['limit_down']}（活跃度 {b['activity']}）",
+        f"- 面板状态：**{market['regime']['label']}**",
+        "",
+        f"### 二、行业 ETF EXPMA(7,50) 强势雷达（共 {etf['strong_count']} 只，刚金叉 {etf['golden_cross_count']} 只）",
+    ]
+    for item in etf["strong"][:10]:
+        lines.append(
+            f"- [{item['state_label']}] {item['name']}({item['code']}) | {item['sector']} | 现价 {item['price']} ({item['chg_pct']:+.2f}%) | 成交 {item['amount_yi']}亿"
+        )
+    lines.append("")
+    lines.append(f"### 三、10日最大真阴量“异动量快速收复”扫描（命中 {scan['hit_count']} 只）")
+    if not scan["hits"]:
+        lines.append("- 当前扫描池暂无符合严格条件的快速收复标的。")
+    else:
+        for h in scan["hits"][:10]:
+            lines.append(
+                f"- {h['name']}({h['code']}) | 现价 {h['price']} | {h['recovery_days']}日收复 | 触发位 {h['trigger_high']} | 硬止损(异动量低点) {h['stop_low']} (距止损 -{h['stop_dist_pct']}%)"
+            )
+    return "\n".join(lines)
