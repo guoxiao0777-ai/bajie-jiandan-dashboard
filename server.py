@@ -1,0 +1,91 @@
+# -*- coding: utf-8 -*-
+"""
+八姐·煎蛋极简看盘与选股面板 — FastAPI 后端服务
+"""
+
+from __future__ import annotations
+
+import re
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import List, Optional
+
+from fastapi import FastAPI, Query
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
+from engine import (
+    build_skill_brief,
+    get_etf_radar,
+    get_market_switch,
+    scan_abnormal_recovery,
+)
+
+BASE_DIR = Path(__file__).resolve().parent
+INDEX_HTML = (BASE_DIR / "static" / "index.html") if (BASE_DIR / "static" / "index.html").exists() else (BASE_DIR / "index.html")
+
+app = FastAPI(title="八姐·煎蛋极简看盘面板", version="1.0.0")
+
+
+class CustomScanRequest(BaseModel):
+    codes_text: str
+
+
+@app.get("/")
+def serve_index():
+    return FileResponse(INDEX_HTML)
+
+
+@app.get("/api/market")
+def api_market(force: bool = Query(False)):
+    return JSONResponse(get_market_switch(force=force))
+
+
+@app.get("/api/etf")
+def api_etf(force: bool = Query(False)):
+    return JSONResponse(get_etf_radar(force=force))
+
+
+@app.get("/api/dashboard")
+def api_dashboard(
+    force: bool = Query(False, description="是否跳过缓存强制刷新"),
+    scan_mode: str = Query("top300", description="异动量扫描模式: top300 | hs300 | zz500 | etf"),
+):
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        f_m = ex.submit(get_market_switch, force)
+        f_e = ex.submit(get_etf_radar, 0.5, force)
+        f_s = ex.submit(scan_abnormal_recovery, scan_mode, None, force)
+        market = f_m.result()
+        etf = f_e.result()
+        scan = f_s.result()
+    brief = build_skill_brief(market, etf, scan)
+    return JSONResponse(
+        {
+            "market": market,
+            "etf": etf,
+            "scan": scan,
+            "skill_brief": brief,
+        }
+    )
+
+
+@app.get("/api/scan")
+def api_scan(
+    mode: str = Query("top300", description="top300 | hs300 | zz500 | etf"),
+    force: bool = Query(False),
+):
+    scan = scan_abnormal_recovery(mode=mode, force=force)
+    return JSONResponse(scan)
+
+
+@app.post("/api/scan/custom")
+def api_scan_custom(req: CustomScanRequest):
+    tokens = [t for t in re.split(r"[\s,，;；\n\r]+", req.codes_text.strip()) if t]
+    scan = scan_abnormal_recovery(mode="custom", custom_codes=tokens, force=True)
+    return JSONResponse(scan)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=8765, log_level="info")
