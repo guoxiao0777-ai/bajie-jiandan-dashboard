@@ -121,7 +121,7 @@
       <section class="card">
         <div class="card-head">
           <div class="card-title"><span class="num">3</span> 10日最大真阴量“异动量快速收复”</div>
-          <div class="tabs"><button class="tab active" data-mode="top300">全A活跃Top300</button><button class="tab" data-mode="hs300">沪深300</button><button class="tab" data-mode="zz500">中证500</button><button class="tab" data-mode="etf">行业ETF</button><button class="tab" data-mode="custom">自定义</button></div>
+          <div class="tabs"><button class="tab active" data-mode="all">全A全部(&lt;200亿)</button><button class="tab" data-mode="top300">活跃Top300</button><button class="tab" data-mode="hs300">沪深300</button><button class="tab" data-mode="zz500">中证500</button><button class="tab" data-mode="etf">行业ETF</button><button class="tab" data-mode="custom">自定义</button></div>
         </div>
         <div class="custom-box" id="customBox"><input type="text" id="customInput" placeholder="输入 6 位代码（空格或逗号分隔），如：300308, 300502, 512480" /><button class="btn primary" id="btnCustomScan">扫描</button></div>
         <div class="hint" id="scanSummary" style="margin-bottom:8px;">规则：剔除假阴线 + 10日最大真阴量 + 10日内收复最高价 + EXPMA(7)拐头</div>
@@ -131,7 +131,7 @@
   </div>
   <div class="toast" id="toast"></div>
   <script>
-    let currentMode = "top300", lastSkillBrief = "", weakExpanded = false;
+    let currentMode = "all", pollTimer = null, lastSkillBrief = "", weakExpanded = false;
     let latestMarket = null, latestEtf = null, latestScan = null;
     function showToast(msg) { const el = document.getElementById("toast"); el.textContent = msg; el.classList.add("show"); setTimeout(() => el.classList.remove("show"), 2200); }
     function fmtPct(v) { const s = (v >= 0 ? "+" : "") + Number(v).toFixed(2) + "%"; return `<span class="${v >= 0 ? "up" : "down"}">${s}</span>`; }
@@ -174,13 +174,40 @@
     }
     function renderScan(scan) {
       const label = scan.pool_label ? `【${scan.pool_label}】` : "";
-      document.getElementById("scanSummary").textContent = `${label} 已扫描 ${scan.scanned_count} 只，命中 ${scan.hit_count} 只 · 严格剔除假阴线，10日内站上异动量高点且 EXPMA(7) 拐头`;
+      const isRunning = scan.status === "running";
+      if (isRunning) {
+        const tot = scan.total_eligible || "?";
+        document.getElementById("scanSummary").textContent =
+          `${label} ⏳ 全A后台扫描中 ${scan.scanned_count}/${tot} (${scan.progress_pct || 0}%) · 已实时命中 ${scan.hit_count} 只（每2.5秒自动刷新）`;
+        if (!pollTimer && currentMode === "all") {
+          pollTimer = setTimeout(async () => {
+            pollTimer = null;
+            if (currentMode !== "all") return;
+            try {
+              const r = await fetch(`/api/scan?mode=all&force=false`);
+              const s = await r.json();
+              latestScan = s;
+              renderScan(s);
+              rebuildBrief();
+            } catch {}
+          }, 2500);
+        }
+      } else {
+        if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+        document.getElementById("scanSummary").textContent =
+          `${label} 已扫描 ${scan.scanned_count} 只，命中 ${scan.hit_count} 只 · 严格剔除假阴线，10日内站上异动量高点且 EXPMA(7) 拐头`;
+      }
       const body = document.getElementById("scanBody");
-      if (!scan.hits || scan.hits.length === 0) { body.innerHTML = `<tr><td colspan="5" class="empty">当前扫描池暂无符合严格条件的快速收复标的（宁缺毋滥）。</td></tr>`; return; }
+      if (!scan.hits || scan.hits.length === 0) {
+        body.innerHTML = isRunning
+          ? `<tr><td colspan="5" class="empty">正在全A扫描全部合格标的（约需30-60秒），命中标的将实时出现...</td></tr>`
+          : `<tr><td colspan="5" class="empty">当前扫描池暂无符合严格条件的快速收复标的（宁缺毋滥）。</td></tr>`;
+        return;
+      }
       body.innerHTML = scan.hits.map(h => {
         const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
         const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
-        return `<tr><td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${mvTag}</td><td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td><td class="r mono"><b>${h.recovery_days}日</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td><td class="r mono">${Number(h.trigger_high).toFixed(2)}</td><td class="r mono"><span class="down">${Number(h.stop_low).toFixed(2)}</span> <span style="color:var(--muted);">(-(${h.stop_dist_pct}%))</span>${riskWarn}</td></tr>`;
+        return `<tr><td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${mvTag}</td><td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td><td class="r mono"><b>${h.recovery_days}日</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td><td class="r mono">${Number(h.trigger_high).toFixed(2)}</td><td class="r mono"><span class="down">${Number(h.stop_low).toFixed(2)}</span> <span style="color:var(--muted);">(-${h.stop_dist_pct}%)</span>${riskWarn}</td></tr>`;
       }).join("");
     }
     function rebuildBrief() {
@@ -201,7 +228,7 @@
     }
     async function loadDashboard(force = false) {
       const btn = document.getElementById("btnRefresh"); btn.disabled = true; btn.textContent = "刷新中...";
-      const modeParam = currentMode === "custom" ? "top300" : currentMode;
+      const modeParam = currentMode === "custom" ? "all" : currentMode;
       try {
         const pMarket = fetch(`/api/market?force=${force}`).then(r => r.json()).then(m => { latestMarket = m; renderMarket(m); rebuildBrief(); });
         const pEtf = fetch(`/api/etf?force=${force}`).then(r => r.json()).then(e => { latestEtf = e; renderEtf(e); rebuildBrief(); });

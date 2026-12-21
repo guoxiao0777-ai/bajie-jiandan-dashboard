@@ -30,7 +30,7 @@ HEADERS = {
 
 _CACHE: Dict[str, Tuple[float, Any]] = {}
 CACHE_TTL_SEC = 180
-_KLINE_SEM = threading.Semaphore(10)
+_KLINE_SEM = threading.Semaphore(16)
 _KLINE_CACHE_DIR = Path(__file__).resolve().parent / ".cache_kline"
 _KLINE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -539,6 +539,143 @@ def get_etf_radar(min_amount_yi: float = 0.5, force: bool = False) -> Dict[str, 
 
 
 _CONSTITUENT_CACHE: Dict[str, Tuple[float, List[str]]] = {}
+_ALL_A_CACHE: Tuple[float, List[str]] = (0.0, [])
+_FULL_SCAN_LOCK = threading.Lock()
+_FULL_SCAN_STATE: Dict[str, Any] = {
+    "status": "idle",
+    "started_at": 0.0,
+    "finished_at": 0.0,
+    "total_a_raw": 0,
+    "total_eligible": 0,
+    "scanned_count": 0,
+    "progress_pct": 0,
+    "hits": [],
+    "pool_label": "全A全部合格标的(<200亿/去券商ST/9)",
+}
+FULL_SCAN_TTL_SEC = 600
+
+
+def _get_all_a_symbols() -> List[str]:
+    global _ALL_A_CACHE
+    now = time.time()
+    if _ALL_A_CACHE[1] and (now - _ALL_A_CACHE[0]) < 86400:
+        return _ALL_A_CACHE[1]
+    raw_codes: List[str] = []
+    try:
+        df = ak.stock_info_a_code_name()
+        raw_codes = [str(c).zfill(6) for c in df["code"].tolist()]
+    except Exception:
+        pass
+    if not raw_codes:
+        for idx_c in ("000300", "000905", "000852", "932000"):
+            raw_codes.extend(_get_csindex_symbols(idx_c))
+    syms: List[str] = []
+    seen = set()
+    for c in raw_codes:
+        c = str(c).strip()
+        if c.startswith("9"):
+            continue
+        ns = normalize_symbol(c)
+        if ns and ns not in seen:
+            seen.add(ns)
+            syms.append(ns)
+    if syms:
+        _ALL_A_CACHE = (now, syms)
+        return syms
+    return list(STOCK_UNIVERSE)
+
+
+def _run_full_a_scan_worker() -> None:
+    try:
+        all_syms = _get_all_a_symbols()
+        with _FULL_SCAN_LOCK:
+            _FULL_SCAN_STATE["total_a_raw"] = len(all_syms)
+            _FULL_SCAN_STATE["pool_label"] = f"全A全量扫描中(正在拉取{len(all_syms)}只实时快照...)"
+        quotes = fetch_tx_quotes(all_syms)
+        valid = [q for q in quotes.values() if _is_stock_eligible(q)]
+        valid.sort(key=lambda x: x.get("amount_yi", 0.0), reverse=True)
+        eligible_syms = [x["symbol"] for x in valid]
+        total_el = len(eligible_syms)
+        with _FULL_SCAN_LOCK:
+            _FULL_SCAN_STATE["total_eligible"] = total_el
+            _FULL_SCAN_STATE["scanned_count"] = 0
+            _FULL_SCAN_STATE["progress_pct"] = 0
+            _FULL_SCAN_STATE["hits"] = []
+            _FULL_SCAN_STATE["pool_label"] = f"全A全部合格标的 {total_el} 只(<200亿/去券商ST/9)"
+
+        def _worker(sym: str) -> Optional[Dict[str, Any]]:
+            q = quotes.get(sym)
+            if not q or q["price"] <= 0:
+                return None
+            df = fetch_tx_kline(sym, 80)
+            if df is None:
+                return None
+            m = analyze_kline_metrics(df, live_quote=q)
+            if m["recovery"] is None:
+                return None
+            return {
+                "symbol": sym,
+                "code": q["code"],
+                "name": q["name"],
+                "chg_pct": round(q["chg_pct"], 2),
+                "amount_yi": q["amount_yi"],
+                "float_mv_yi": q.get("float_mv_yi", 0.0),
+                **m["recovery"],
+            }
+
+        scanned = 0
+        with ThreadPoolExecutor(max_workers=16) as ex:
+            futs = [ex.submit(_worker, s) for s in eligible_syms]
+            for f in as_completed(futs):
+                scanned += 1
+                res = None
+                try:
+                    res = f.result()
+                except Exception:
+                    pass
+                with _FULL_SCAN_LOCK:
+                    _FULL_SCAN_STATE["scanned_count"] = scanned
+                    _FULL_SCAN_STATE["progress_pct"] = int(scanned * 100 / max(1, total_el))
+                    if res:
+                        _FULL_SCAN_STATE["hits"].append(res)
+                        _FULL_SCAN_STATE["hits"].sort(key=lambda x: (x["recovery_days"], -x["amount_yi"]))
+        with _FULL_SCAN_LOCK:
+            _FULL_SCAN_STATE["status"] = "done"
+            _FULL_SCAN_STATE["finished_at"] = time.time()
+            _FULL_SCAN_STATE["progress_pct"] = 100
+    except Exception:
+        with _FULL_SCAN_LOCK:
+            _FULL_SCAN_STATE["status"] = "done"
+            _FULL_SCAN_STATE["finished_at"] = time.time()
+
+
+def start_full_scan_async(force: bool = False) -> Dict[str, Any]:
+    now = time.time()
+    need_start = False
+    with _FULL_SCAN_LOCK:
+        st = _FULL_SCAN_STATE["status"]
+        fresh = st == "done" and (now - _FULL_SCAN_STATE["finished_at"]) < FULL_SCAN_TTL_SEC
+        if st != "running" and (force or not fresh):
+            _FULL_SCAN_STATE["status"] = "running"
+            _FULL_SCAN_STATE["started_at"] = now
+            _FULL_SCAN_STATE["scanned_count"] = 0
+            _FULL_SCAN_STATE["progress_pct"] = 0
+            _FULL_SCAN_STATE["hits"] = []
+            need_start = True
+    if need_start:
+        threading.Thread(target=_run_full_a_scan_worker, daemon=True).start()
+    with _FULL_SCAN_LOCK:
+        hits_copy = list(_FULL_SCAN_STATE["hits"])
+        return {
+            "mode": "all",
+            "status": _FULL_SCAN_STATE["status"],
+            "pool_label": _FULL_SCAN_STATE["pool_label"],
+            "total_eligible": _FULL_SCAN_STATE["total_eligible"],
+            "scanned_count": _FULL_SCAN_STATE["scanned_count"],
+            "progress_pct": _FULL_SCAN_STATE["progress_pct"],
+            "hit_count": len(hits_copy),
+            "hits": hits_copy,
+        }
 
 
 def _get_csindex_symbols(index_code: str) -> List[str]:
@@ -612,8 +749,11 @@ def _get_pool_symbols(mode: str) -> Tuple[List[str], str]:
 
 
 def scan_abnormal_recovery(
-    mode: str = "top300", custom_codes: Optional[List[str]] = None, force: bool = False
+    mode: str = "all", custom_codes: Optional[List[str]] = None, force: bool = False
 ) -> Dict[str, Any]:
+    if mode == "all":
+        return start_full_scan_async(force=force)
+
     if mode == "etf":
         etf_data = get_etf_radar(force=force)
         return {

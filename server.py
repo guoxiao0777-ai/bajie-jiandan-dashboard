@@ -19,12 +19,18 @@ from engine import (
     get_etf_radar,
     get_market_switch,
     scan_abnormal_recovery,
+    start_full_scan_async,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_HTML = (BASE_DIR / "static" / "index.html") if (BASE_DIR / "static" / "index.html").exists() else (BASE_DIR / "index.html")
 
-app = FastAPI(title="八姐·煎蛋极简看盘面板", version="1.0.0")
+app = FastAPI(title="八姐·煎蛋极简看盘面板", version="1.1.0")
+
+
+@app.on_event("startup")
+def _warmup_full_scan():
+    start_full_scan_async(force=False)
 
 
 class CustomScanRequest(BaseModel):
@@ -49,7 +55,7 @@ def api_etf(force: bool = Query(False)):
 @app.get("/api/dashboard")
 def api_dashboard(
     force: bool = Query(False, description="是否跳过缓存强制刷新"),
-    scan_mode: str = Query("top300", description="异动量扫描模式: top300 | hs300 | zz500 | etf"),
+    scan_mode: str = Query("all", description="异动量扫描模式: all | top300 | hs300 | zz500 | etf"),
 ):
     with ThreadPoolExecutor(max_workers=3) as ex:
         f_m = ex.submit(get_market_switch, force)
@@ -71,7 +77,7 @@ def api_dashboard(
 
 @app.get("/api/scan")
 def api_scan(
-    mode: str = Query("top300", description="top300 | hs300 | zz500 | etf"),
+    mode: str = Query("all", description="all | top300 | hs300 | zz500 | etf"),
     force: bool = Query(False),
 ):
     scan = scan_abnormal_recovery(mode=mode, force=force)
