@@ -390,7 +390,9 @@ def analyze_kline_metrics(
         etf_state = "bear"
         etf_state_label = "未金叉"
 
+    # ---- 10 日最大真阴量“异动量”扫描（同时产出：今日已收复 + 明日备选待收复预警池）----
     recovery_hit = None
+    pending_hit = None
     if len(df) >= 25:
         n = len(df)
         curr_close = float(df.iloc[-1]["close"])
@@ -442,6 +444,50 @@ def analyze_kline_metrics(
                     "close_recovered": curr_close >= ab_high,
                 }
 
+        # B) 盘后明日备选（含今日 0~9 个交易日前刚出 10 日最大真阴量、未破低点、尚未收复最高价）
+        if recovery_hit is None:
+            p_start = max(10, n - 10)
+            p_window = df.iloc[p_start:n]
+            if len(p_window) > 0:
+                p_pos = p_window["volume"].idxmax()
+                p_bar = df.loc[p_pos]
+                p_days_ago = (n - 1) - int(p_pos)
+                p_prior_start = max(0, int(p_pos) - 9)
+                p_is_10d_max = float(p_bar["volume"]) >= float(
+                    df.iloc[p_prior_start : int(p_pos) + 1]["volume"].max()
+                )
+                p_is_real_yin = (float(p_bar["close"]) < float(p_bar["open"])) and (
+                    pd.notna(p_bar["prev_close"]) and float(p_bar["close"]) < float(p_bar["prev_close"])
+                )
+                p_high = float(p_bar["high"])
+                p_low = float(p_bar["low"])
+                p_date = str(p_bar["date"])
+                p_after = df.iloc[int(p_pos) + 1 :]
+                p_never_broke = True if len(p_after) == 0 else bool((p_after["close"] >= p_low * 0.995).all())
+                p_never_recovered = True if len(p_after) == 0 else bool((p_after["close"] < p_high).all())
+
+                if (
+                    p_is_10d_max
+                    and p_is_real_yin
+                    and (0 <= p_days_ago <= 9)
+                    and p_never_broke
+                    and p_never_recovered
+                    and curr_close < p_high
+                    and curr_close > 0
+                ):
+                    to_trigger_pct = round((p_high - curr_close) / curr_close * 100.0, 2)
+                    stop_dist_pct = round((curr_close - p_low) / curr_close * 100.0, 2)
+                    if 0.05 <= to_trigger_pct <= 15.0:
+                        pending_hit = {
+                            "price": round(curr_close, 3),
+                            "days_since": p_days_ago,
+                            "trigger_high": round(p_high, 3),
+                            "to_trigger_pct": to_trigger_pct,
+                            "stop_low": round(p_low, 3),
+                            "stop_dist_pct": stop_dist_pct,
+                            "ab_date": p_date,
+                        }
+
     return {
         "exp7": round(exp7_now, 3),
         "exp50": round(exp50_now, 3),
@@ -449,6 +495,7 @@ def analyze_kline_metrics(
         "etf_state": etf_state,
         "etf_state_label": etf_state_label,
         "recovery": recovery_hit,
+        "pending": pending_hit,
     }
 
 
@@ -550,7 +597,8 @@ _FULL_SCAN_STATE: Dict[str, Any] = {
     "scanned_count": 0,
     "progress_pct": 0,
     "hits": [],
-    "pool_label": "全A全部合格标的(<200亿/去券商ST/9)",
+    "pending_hits": [],
+    "pool_label": "全A全部合格标的(<200亿/去券商/ST/北交所)",
 }
 FULL_SCAN_TTL_SEC = 600
 
@@ -601,7 +649,8 @@ def _run_full_a_scan_worker() -> None:
             _FULL_SCAN_STATE["scanned_count"] = 0
             _FULL_SCAN_STATE["progress_pct"] = 0
             _FULL_SCAN_STATE["hits"] = []
-            _FULL_SCAN_STATE["pool_label"] = f"全A全部合格标的 {total_el} 只(<200亿/去券商ST/9)"
+            _FULL_SCAN_STATE["pending_hits"] = []
+            _FULL_SCAN_STATE["pool_label"] = f"全A全部合格标的 {total_el} 只(<200亿/去券商/ST/北交所)"
 
         def _worker(sym: str) -> Optional[Dict[str, Any]]:
             q = quotes.get(sym)
@@ -611,16 +660,19 @@ def _run_full_a_scan_worker() -> None:
             if df is None:
                 return None
             m = analyze_kline_metrics(df, live_quote=q)
-            if m["recovery"] is None:
+            if m["recovery"] is None and m["pending"] is None:
                 return None
-            return {
+            base = {
                 "symbol": sym,
                 "code": q["code"],
                 "name": q["name"],
                 "chg_pct": round(q["chg_pct"], 2),
                 "amount_yi": q["amount_yi"],
                 "float_mv_yi": q.get("float_mv_yi", 0.0),
-                **m["recovery"],
+            }
+            return {
+                "recovery": {**base, **m["recovery"]} if m["recovery"] else None,
+                "pending": {**base, **m["pending"]} if m["pending"] else None,
             }
 
         scanned = 0
@@ -637,8 +689,12 @@ def _run_full_a_scan_worker() -> None:
                     _FULL_SCAN_STATE["scanned_count"] = scanned
                     _FULL_SCAN_STATE["progress_pct"] = int(scanned * 100 / max(1, total_el))
                     if res:
-                        _FULL_SCAN_STATE["hits"].append(res)
-                        _FULL_SCAN_STATE["hits"].sort(key=lambda x: (x["recovery_days"], -x["amount_yi"]))
+                        if res["recovery"]:
+                            _FULL_SCAN_STATE["hits"].append(res["recovery"])
+                            _FULL_SCAN_STATE["hits"].sort(key=lambda x: (x["recovery_days"], -x["amount_yi"]))
+                        if res["pending"]:
+                            _FULL_SCAN_STATE["pending_hits"].append(res["pending"])
+                            _FULL_SCAN_STATE["pending_hits"].sort(key=lambda x: (x["to_trigger_pct"], -x["amount_yi"]))
         with _FULL_SCAN_LOCK:
             _FULL_SCAN_STATE["status"] = "done"
             _FULL_SCAN_STATE["finished_at"] = time.time()
@@ -661,11 +717,13 @@ def start_full_scan_async(force: bool = False) -> Dict[str, Any]:
             _FULL_SCAN_STATE["scanned_count"] = 0
             _FULL_SCAN_STATE["progress_pct"] = 0
             _FULL_SCAN_STATE["hits"] = []
+            _FULL_SCAN_STATE["pending_hits"] = []
             need_start = True
     if need_start:
         threading.Thread(target=_run_full_a_scan_worker, daemon=True).start()
     with _FULL_SCAN_LOCK:
         hits_copy = list(_FULL_SCAN_STATE["hits"])
+        pending_copy = list(_FULL_SCAN_STATE["pending_hits"])
         return {
             "mode": "all",
             "status": _FULL_SCAN_STATE["status"],
@@ -675,6 +733,8 @@ def start_full_scan_async(force: bool = False) -> Dict[str, Any]:
             "progress_pct": _FULL_SCAN_STATE["progress_pct"],
             "hit_count": len(hits_copy),
             "hits": hits_copy,
+            "pending_count": len(pending_copy),
+            "pending_hits": pending_copy,
         }
 
 
@@ -742,7 +802,7 @@ def _get_pool_symbols(mode: str) -> Tuple[List[str], str]:
         valid = [q for q in quotes.values() if _is_stock_eligible(q)]
         valid.sort(key=lambda x: x.get("amount_yi", 0.0), reverse=True)
         top_syms = [x["symbol"] for x in valid[:300]]
-        return top_syms, f"全A主流{len(valid)}只合格→Top{len(top_syms)}(<200亿/去券商ST/9)"
+        return top_syms, f"全A主流{len(valid)}只合格→Top{len(top_syms)}(<200亿/去券商/ST/北交所)"
     quotes = fetch_tx_quotes(list(STOCK_UNIVERSE))
     valid = [q for q in quotes.values() if _is_stock_eligible(q)]
     return [x["symbol"] for x in valid], "人气代表股池(<200亿/去券商ST)"

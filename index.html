@@ -124,14 +124,18 @@
           <div class="tabs"><button class="tab active" data-mode="all">全A全部(&lt;200亿)</button><button class="tab" data-mode="top300">活跃Top300</button><button class="tab" data-mode="hs300">沪深300</button><button class="tab" data-mode="zz500">中证500</button><button class="tab" data-mode="etf">行业ETF</button><button class="tab" data-mode="custom">自定义</button></div>
         </div>
         <div class="custom-box" id="customBox"><input type="text" id="customInput" placeholder="输入 6 位代码（空格或逗号分隔），如：300308, 300502, 512480" /><button class="btn primary" id="btnCustomScan">扫描</button></div>
-        <div class="hint" id="scanSummary" style="margin-bottom:8px;">规则：剔除假阴线 + 10日最大真阴量 + 10日内收复最高价 + EXPMA(7)拐头</div>
-        <div style="overflow-x:auto;"><table><thead><tr><th>标的 / 代码</th><th class="r">现价</th><th class="r">收复天数</th><th class="r">触发位(高)</th><th class="r">硬止损(低 / 距损)</th></tr></thead><tbody id="scanBody"><tr><td colspan="5" class="empty">正在扫描异动量快速收复标的...</td></tr></tbody></table></div>
+        <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center;flex-wrap:wrap;">
+          <button class="tab active" id="subTabPending" style="font-weight:600;">🎯 明日备选·待收复预警 (<span id="pendingCnt">0</span>)</button>
+          <button class="tab" id="subTabRecovered">✅ 今日已收复 (<span id="recoveredCnt">0</span>)</button>
+        </div>
+        <div class="hint" id="scanSummary" style="margin-bottom:8px;">盘后提前锁定已出“10日最大真阴量”且未破底标的，按距明日突破预警价由近到远排序，方便晚间复盘设预警</div>
+        <div style="overflow-x:auto;"><table><thead><tr id="scanTheadRow"><th>标的 / 代码</th><th class="r">现价</th><th class="r">异动量日</th><th class="r">明日预警价(高 / 距触发)</th><th class="r">硬止损(低 / 距损)</th></tr></thead><tbody id="scanBody"><tr><td colspan="5" class="empty">正在扫描异动量标的...</td></tr></tbody></table></div>
       </section>
     </div>
   </div>
   <div class="toast" id="toast"></div>
   <script>
-    let currentMode = "all", pollTimer = null, lastSkillBrief = "", weakExpanded = false;
+    let currentMode = "all", scanView = "pending", pollTimer = null, lastSkillBrief = "", weakExpanded = false;
     let latestMarket = null, latestEtf = null, latestScan = null;
     function showToast(msg) { const el = document.getElementById("toast"); el.textContent = msg; el.classList.add("show"); setTimeout(() => el.classList.remove("show"), 2200); }
     function fmtPct(v) { const s = (v >= 0 ? "+" : "") + Number(v).toFixed(2) + "%"; return `<span class="${v >= 0 ? "up" : "down"}">${s}</span>`; }
@@ -175,10 +179,19 @@
     function renderScan(scan) {
       const label = scan.pool_label ? `【${scan.pool_label}】` : "";
       const isRunning = scan.status === "running";
+      const pendingList = scan.pending_hits || [];
+      const recoveredList = scan.hits || [];
+      document.getElementById("pendingCnt").textContent = pendingList.length;
+      document.getElementById("recoveredCnt").textContent = recoveredList.length;
+
+      const usePending = scanView === "pending" && (scan.mode === "all" || pendingList.length > 0);
+      document.getElementById("subTabPending").classList.toggle("active", usePending);
+      document.getElementById("subTabRecovered").classList.toggle("active", !usePending);
+
       if (isRunning) {
         const tot = scan.total_eligible || "?";
         document.getElementById("scanSummary").textContent =
-          `${label} ⏳ 全A后台扫描中 ${scan.scanned_count}/${tot} (${scan.progress_pct || 0}%) · 已实时命中 ${scan.hit_count} 只（每2.5秒自动刷新）`;
+          `${label} ⏳ 全A后台扫描中 ${scan.scanned_count}/${tot} (${scan.progress_pct || 0}%) · 明日备选 ${pendingList.length} 只 / 今日已收复 ${recoveredList.length} 只（每2.5秒自动刷新）`;
         if (!pollTimer && currentMode === "all") {
           pollTimer = setTimeout(async () => {
             pollTimer = null;
@@ -194,20 +207,39 @@
         }
       } else {
         if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
-        document.getElementById("scanSummary").textContent =
-          `${label} 已扫描 ${scan.scanned_count} 只，命中 ${scan.hit_count} 只 · 严格剔除假阴线，10日内站上异动量高点且 EXPMA(7) 拐头`;
+        document.getElementById("scanSummary").textContent = usePending
+          ? `${label} 已扫描 ${scan.scanned_count} 只 · 明日备选 ${pendingList.length} 只（已出10日最大真阴量且未破底，按距次日突破预警价由近到远排序）`
+          : `${label} 已扫描 ${scan.scanned_count} 只 · 今日已收复 ${recoveredList.length} 只（10日内站上异动量高点且 EXPMA(7) 拐头）`;
       }
+
+      document.getElementById("scanTheadRow").innerHTML = usePending
+        ? `<th>标的 / 代码</th><th class="r">现价</th><th class="r">异动量日</th><th class="r">明日预警价(高 / 距触发)</th><th class="r">硬止损(低 / 距损)</th>`
+        : `<th>标的 / 代码</th><th class="r">现价</th><th class="r">收复天数</th><th class="r">触发位(高)</th><th class="r">硬止损(低 / 距损)</th>`;
+
       const body = document.getElementById("scanBody");
-      if (!scan.hits || scan.hits.length === 0) {
+      const list = usePending ? pendingList : recoveredList;
+      if (!list || list.length === 0) {
         body.innerHTML = isRunning
           ? `<tr><td colspan="5" class="empty">正在全A扫描全部合格标的（约需30-60秒），命中标的将实时出现...</td></tr>`
-          : `<tr><td colspan="5" class="empty">当前扫描池暂无符合严格条件的快速收复标的（宁缺毋滥）。</td></tr>`;
+          : `<tr><td colspan="5" class="empty">当前视图暂无符合严格条件的标的（宁缺毋滥）。</td></tr>`;
         return;
       }
-      body.innerHTML = scan.hits.map(h => {
+
+      if (usePending) {
+        body.innerHTML = list.map(h => {
+          const nearTag = h.to_trigger_pct <= 3 ? ` <span class="tag tag-golden">临门一脚</span>` : "";
+          const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
+          const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
+          const dayTxt = h.days_since === 0 ? "今日" : `${h.days_since}日前`;
+          return `<tr><td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${mvTag}${nearTag}</td><td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td><td class="r mono"><b>${dayTxt}</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td><td class="r mono"><b class="up">${Number(h.trigger_high).toFixed(2)}</b> <span style="color:var(--muted);">(+${h.to_trigger_pct}%)</span></td><td class="r mono"><span class="down">${Number(h.stop_low).toFixed(2)}</span> <span style="color:var(--muted);">(${-h.stop_dist_pct}%)</span>${riskWarn}</td></tr>`;
+        }).join("");
+        return;
+      }
+
+      body.innerHTML = list.map(h => {
         const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
         const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
-        return `<tr><td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${mvTag}</td><td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td><td class="r mono"><b>${h.recovery_days}日</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td><td class="r mono">${Number(h.trigger_high).toFixed(2)}</td><td class="r mono"><span class="down">${Number(h.stop_low).toFixed(2)}</span> <span style="color:var(--muted);">(-${h.stop_dist_pct}%)</span>${riskWarn}</td></tr>`;
+        return `<tr><td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${mvTag}</td><td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td><td class="r mono"><b>${h.recovery_days}日</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td><td class="r mono">${Number(h.trigger_high).toFixed(2)}</td><td class="r mono"><span class="down">${Number(h.stop_low).toFixed(2)}</span> <span style="color:var(--muted);">(${-h.stop_dist_pct}%)</span>${riskWarn}</td></tr>`;
       }).join("");
     }
     function rebuildBrief() {
@@ -240,14 +272,22 @@
     }
     async function switchScanMode(mode) {
       currentMode = mode;
-      document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.mode === mode));
+      document.querySelectorAll(".tab[data-mode]").forEach(t => t.classList.toggle("active", t.dataset.mode === mode));
       document.getElementById("customBox").classList.toggle("show", mode === "custom");
       if (mode === "custom") return;
       document.getElementById("scanBody").innerHTML = `<tr><td colspan="5" class="empty">正在扫描...</td></tr>`;
       const res = await fetch(`/api/scan?mode=${mode}`);
       latestScan = await res.json(); renderScan(latestScan); rebuildBrief();
     }
-    document.querySelectorAll(".tab").forEach(btn => btn.addEventListener("click", () => switchScanMode(btn.dataset.mode)));
+    document.getElementById("subTabPending").addEventListener("click", () => {
+      scanView = "pending";
+      if (latestScan) renderScan(latestScan);
+    });
+    document.getElementById("subTabRecovered").addEventListener("click", () => {
+      scanView = "recovered";
+      if (latestScan) renderScan(latestScan);
+    });
+    document.querySelectorAll(".tab[data-mode]").forEach(btn => btn.addEventListener("click", () => switchScanMode(btn.dataset.mode)));
     document.getElementById("btnCustomScan").addEventListener("click", async () => {
       const txt = document.getElementById("customInput").value.trim();
       if (!txt) return showToast("请先输入至少一个 6 位股票或 ETF 代码");
