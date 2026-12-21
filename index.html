@@ -124,9 +124,12 @@
           <div class="tabs"><button class="tab active" data-mode="all">全A全部(&lt;200亿)</button><button class="tab" data-mode="top300">活跃Top300</button><button class="tab" data-mode="hs300">沪深300</button><button class="tab" data-mode="zz500">中证500</button><button class="tab" data-mode="etf">行业ETF</button><button class="tab" data-mode="custom">自定义</button></div>
         </div>
         <div class="custom-box" id="customBox"><input type="text" id="customInput" placeholder="输入 6 位代码（空格或逗号分隔），如：300308, 300502, 512480" /><button class="btn primary" id="btnCustomScan">扫描</button></div>
-        <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center;flex-wrap:wrap;">
-          <button class="tab active" id="subTabPending" style="font-weight:600;">🎯 明日备选·待收复预警 (<span id="pendingCnt">0</span>)</button>
-          <button class="tab" id="subTabRecovered">✅ 今日已收复 (<span id="recoveredCnt">0</span>)</button>
+        <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="tab active" id="subTabPending" style="font-weight:600;">🎯 明日备选·待收复预警 (<span id="pendingCnt">0</span>)</button>
+            <button class="tab" id="subTabRecovered">✅ 今日已收复 (<span id="recoveredCnt">0</span>)</button>
+          </div>
+          <button class="btn" id="btnExportTHS" title="导出纯6位代码TXT文件，同花顺/通达信/东方财富均可一键导入自选板块">⬇ 导出同花顺(.txt)</button>
         </div>
         <div class="hint" id="scanSummary" style="margin-bottom:8px;">盘后提前锁定已出“10日最大真阴量”且未破底标的，按距明日突破预警价由近到远排序，方便晚间复盘设预警</div>
         <div style="overflow-x:auto;"><table><thead><tr id="scanTheadRow"><th>标的 / 代码</th><th class="r">现价</th><th class="r">异动量日</th><th class="r">明日预警价(高 / 距触发)</th><th class="r">硬止损(低 / 距损)</th></tr></thead><tbody id="scanBody"><tr><td colspan="5" class="empty">正在扫描异动量标的...</td></tr></tbody></table></div>
@@ -286,6 +289,28 @@
     document.getElementById("subTabRecovered").addEventListener("click", () => {
       scanView = "recovered";
       if (latestScan) renderScan(latestScan);
+    });
+
+    document.getElementById("btnExportTHS").addEventListener("click", () => {
+      if (!latestScan) return showToast("数据尚未加载完成");
+      const pendingList = latestScan.pending_hits || [];
+      const recoveredList = latestScan.hits || [];
+      const usePending = scanView === "pending" && (latestScan.mode === "all" || pendingList.length > 0);
+      const list = usePending ? pendingList : recoveredList;
+      if (!list.length) return showToast("当前列表暂无可导出的股票");
+      const codes = list.map(x => String(x.code || "").trim()).filter(Boolean);
+      const blob = new Blob([codes.join("\r\n") + "\r\n"], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const dt = (latestMarket && latestMarket.trade_date) ? latestMarket.trade_date : new Date().toISOString().slice(0, 10);
+      const prefix = usePending ? "待收复预警_同花顺导入" : "今日已收复_同花顺导入";
+      a.href = url;
+      a.download = `${prefix}_${dt}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${codes.length} 只代码，可在同花顺自选股直接导入！`);
     });
     document.querySelectorAll(".tab[data-mode]").forEach(btn => btn.addEventListener("click", () => switchScanMode(btn.dataset.mode)));
     document.getElementById("btnCustomScan").addEventListener("click", async () => {
