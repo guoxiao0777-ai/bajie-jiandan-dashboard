@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
-from engine import fetch_tx_kline, fetch_tx_quotes, normalize_symbol
+from engine import _get_all_a_symbols, fetch_tx_kline, fetch_tx_quotes, normalize_symbol
 from universe import BROKER_CODES
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -551,20 +551,26 @@ def _bg_full_wyckoff_scan(force: bool = False) -> None:
         seed = _load_seed()
         existing_codes = {c["code"] for c in seed.get("candidates", [])}
 
-        raw_codes: List[str] = []
+        raw_syms: List[str] = []
         if ALL_A_CODES_FILE.exists():
-            raw_codes = json.loads(ALL_A_CODES_FILE.read_text(encoding="utf-8"))
-        # 剔除北交所与非主板/创业板/科创板代码
+            try:
+                raw_syms = json.loads(ALL_A_CODES_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                raw_syms = []
+        if not raw_syms:
+            raw_syms = _get_all_a_symbols()
+        # 剔除北交所、券商与已在 167 精选池中的标的
         syms: List[str] = []
         seen = set()
-        for c in raw_codes:
-            c6 = str(c).strip()
+        for s in raw_syms:
+            s_norm = normalize_symbol(str(s))
+            if not s_norm or s_norm in seen:
+                continue
+            c6 = s_norm[2:]
             if c6.startswith(("4", "8", "9")) or c6 in BROKER_CODES or c6 in existing_codes:
                 continue
-            s = normalize_symbol(c6)
-            if s and s not in seen:
-                seen.add(s)
-                syms.append(s)
+            seen.add(s_norm)
+            syms.append(s_norm)
 
         market = _compute_traffic_light()
         bench_ret_20d = float(market.get("gz2000", {}).get("ret_20d") or 0.0)
