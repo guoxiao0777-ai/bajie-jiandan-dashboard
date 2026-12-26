@@ -11,8 +11,11 @@
 (function () {
   const STORAGE_KEY = "wyckoff_box_overrides_v2";
   let wkData = null;
+  let wkScanData = null;
+  let wkPoolMode = "curated"; // curated (167精选池) | discovered (全A新发现箱体)
   let wkLoaded = false;
   let wkPollTimer = null;
+  let wkScanPollTimer = null;
   let wkFilter = "focus"; // focus | all | buy | spring | near_lo | need_check
   let wkSort = "dist";    // dist | rs | vol | pos
   let wkSearch = "";
@@ -105,9 +108,17 @@
     `;
   }
 
+  function getActiveRawPool() {
+    if (wkPoolMode === "discovered") {
+      return (wkScanData && wkScanData.hits) ? wkScanData.hits : [];
+    }
+    return (wkData && wkData.candidates) ? wkData.candidates : [];
+  }
+
   function getFilteredList() {
-    if (!wkData || !wkData.candidates) return [];
-    let list = wkData.candidates.map(getEffectiveItem);
+    const rawPool = getActiveRawPool();
+    if (!rawPool.length) return [];
+    let list = rawPool.map(getEffectiveItem);
 
     if (wkSearch) {
       const q = wkSearch.toLowerCase();
@@ -139,8 +150,8 @@
   }
 
   function updateFilterCounts() {
-    if (!wkData || !wkData.candidates) return;
-    const all = wkData.candidates.map(getEffectiveItem);
+    const rawPool = getActiveRawPool();
+    const all = rawPool.map(getEffectiveItem);
     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
     setTxt("wkCntAll", all.length);
     setTxt("wkCntFocus", all.filter(x => x.is_focus || x._edited).length);
@@ -148,8 +159,15 @@
     setTxt("wkCntSpring", all.filter(x => x.status === "观察-破位").length);
     setTxt("wkCntNearLo", all.filter(x => x.to_box_lo_pct >= -1 && x.to_box_lo_pct <= 5.5).length);
     setTxt("wkCntNeed", all.filter(x => x.need_check).length);
-    const navBadge = document.getElementById("navWkFocusCnt");
-    if (navBadge) navBadge.textContent = all.filter(x => x.is_focus).length;
+
+    if (wkData && wkData.candidates) {
+      setTxt("wkPoolCuratedCnt", wkData.candidates.length);
+      const navBadge = document.getElementById("navWkFocusCnt");
+      if (navBadge) navBadge.textContent = wkData.candidates.map(getEffectiveItem).filter(x => x.is_focus).length;
+    }
+    if (wkScanData) {
+      setTxt("wkPoolDiscCnt", wkScanData.hit_count || 0);
+    }
   }
 
   /* ---- K线 Canvas 绘制（右侧独立坐标轴，文字绝不压K线，支持拖拽触发线） ---- */
@@ -483,8 +501,9 @@
     }).join("");
 
     // 绑定每张卡的 Canvas 绘图/拖拽 & 按钮事件
+    const rawPool = getActiveRawPool();
     visible.forEach(item => {
-      const rawItem = wkData.candidates.find(c => c.code === item.code) || item;
+      const rawItem = rawPool.find(c => c.code === item.code) || item;
       const cardEl = grid.querySelector(`.wk-card[data-code="${item.code}"]`);
       if (!cardEl) return;
       const canvas = cardEl.querySelector(".wk-canvas");
@@ -550,8 +569,8 @@
   }
 
   function applyZoomEdits() {
-    if (!modalStockCode || !wkData) return;
-    const rawItem = wkData.candidates.find(c => c.code === modalStockCode);
+    if (!modalStockCode) return;
+    const rawItem = getActiveRawPool().find(c => c.code === modalStockCode);
     if (!rawItem) return;
     const newTrig = Number(document.getElementById("wkZoomTrig").value);
     const newLo = Number(document.getElementById("wkZoomLo").value);
@@ -741,6 +760,76 @@
     // 大图弹窗控制
     document.getElementById("wkZoomClose")?.addEventListener("click", () => document.getElementById("wkZoomModal").classList.remove("show"));
     document.getElementById("wkZoomSave")?.addEventListener("click", applyZoomEdits);
+
+    // 精选池 vs 全A新发现箱体 切换
+    document.getElementById("wkPoolCurated")?.addEventListener("click", () => {
+      wkPoolMode = "curated";
+      wkFilter = "focus";
+      wkPageLimit = 36;
+      document.getElementById("wkPoolCurated").classList.add("active");
+      document.getElementById("wkPoolDiscovered").classList.remove("active");
+      document.querySelectorAll("[data-wk-filter]").forEach(b => b.classList.toggle("active", b.dataset.wkFilter === "focus"));
+      renderCards();
+    });
+
+    document.getElementById("wkPoolDiscovered")?.addEventListener("click", () => {
+      wkPoolMode = "discovered";
+      wkFilter = "all";
+      wkPageLimit = 36;
+      document.getElementById("wkPoolDiscovered").classList.add("active");
+      document.getElementById("wkPoolCurated").classList.remove("active");
+      document.querySelectorAll("[data-wk-filter]").forEach(b => b.classList.toggle("active", b.dataset.wkFilter === "all"));
+      if (!wkScanData || wkScanData.status === "idle") {
+        pollFullWyckoffScan(true, false);
+      } else {
+        renderCards();
+      }
+    });
+
+    document.getElementById("wkBtnRescanAll")?.addEventListener("click", () => {
+      wkPoolMode = "discovered";
+      wkFilter = "all";
+      wkPageLimit = 36;
+      document.getElementById("wkPoolDiscovered").classList.add("active");
+      document.getElementById("wkPoolCurated").classList.remove("active");
+      document.querySelectorAll("[data-wk-filter]").forEach(b => b.classList.toggle("active", b.dataset.wkFilter === "all"));
+      toast("已启动全A威科夫箱体扫描（剔除ST/北交所/银行/券商/≥200亿）...");
+      pollFullWyckoffScan(true, true);
+    });
+  }
+
+  async function pollFullWyckoffScan(start = false, force = false) {
+    const txtEl = document.getElementById("wkScanProgressTxt");
+    const btnEl = document.getElementById("wkBtnRescanAll");
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const r = await fetch(`/api/wyckoff/scan?start=${start}&force=${force}`);
+      wkScanData = await r.json();
+      updateFilterCounts();
+      if (wkPoolMode === "discovered") renderCards();
+
+      if (wkScanData.status === "running") {
+        if (txtEl) {
+          txtEl.textContent = `⏳ 全A扫描中 ${wkScanData.scanned_count}/${wkScanData.total_eligible || "?"} (${wkScanData.progress_pct || 0}%) · 已发现 ${wkScanData.hit_count} 只新箱体`;
+        }
+        if (!wkScanPollTimer) {
+          wkScanPollTimer = setTimeout(() => {
+            wkScanPollTimer = null;
+            pollFullWyckoffScan(false, false);
+          }, 3000);
+        }
+      } else {
+        if (btnEl) btnEl.disabled = false;
+        if (wkScanPollTimer) { clearTimeout(wkScanPollTimer); wkScanPollTimer = null; }
+        if (txtEl) {
+          txtEl.textContent = wkScanData.updated_at
+            ? `✅ 全A重扫完成（${wkScanData.updated_at.slice(5, 16)} · 发现 ${wkScanData.hit_count} 只）· 每交易日 15:15/17:05 自动更新`
+            : `每日交易日 15:15 / 17:05 自动收盘更新`;
+        }
+      }
+    } catch {
+      if (btnEl) btnEl.disabled = false;
+    }
   }
 
   window.WyckoffApp = {

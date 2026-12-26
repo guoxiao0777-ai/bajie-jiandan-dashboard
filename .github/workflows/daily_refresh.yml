@@ -1,0 +1,24 @@
+name: Daily Post-Close Market Refresh
+
+on:
+  schedule:
+    # 周一至周五 北京时间 15:15 (UTC 07:15) 与 17:05 (UTC 09:05) 自动唤醒 Render 刷新全盘收盘数据
+    - cron: '15 7 * * 1-5'
+    - cron: '5 9 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  wake-and-refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake Render & trigger post-close full A-share refresh
+        run: |
+          echo "Triggering daily post-close refresh at $(date -u)"
+          curl -fsS --max-time 90 --retry 3 --retry-delay 15 \
+            "https://bajie-jiandan-dashboard.onrender.com/api/daily-refresh"
+          echo ""
+          echo "Waiting 25s to keep Render awake while background scans run..."
+          sleep 25
+          curl -fsS --max-time 30 \
+            "https://bajie-jiandan-dashboard.onrender.com/api/wyckoff/scan" | head -c 300
+          echo ""

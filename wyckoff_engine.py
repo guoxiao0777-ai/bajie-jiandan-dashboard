@@ -13,18 +13,21 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 
-from engine import fetch_tx_kline, fetch_tx_quotes
+from engine import fetch_tx_kline, fetch_tx_quotes, normalize_symbol
+from universe import BROKER_CODES
 
 BASE_DIR = Path(__file__).resolve().parent
 SEED_FILE = BASE_DIR / "wyckoff_seed.json"
 OVERRIDES_FILE = BASE_DIR / "wyckoff_overrides.json"
+ALL_A_CODES_FILE = BASE_DIR / "all_a_codes.json"
+BJ_TZ = timezone(timedelta(hours=8))
 
 _LOCK = threading.Lock()
 _SEED_DATA: Optional[Dict[str, Any]] = None
@@ -35,7 +38,39 @@ _STATE: Dict[str, Any] = {
     "total_count": 0,
     "kline_map": {},   # symbol -> compact k dict {d,o,h,l,c,v}
     "last_refresh_ts": 0.0,
+    "last_refresh_bj_date": "",
+    "refreshed_after_close": False,
 }
+
+_FULL_WK_LOCK = threading.Lock()
+_FULL_WK_STATE: Dict[str, Any] = {
+    "status": "idle",  # idle | running | done
+    "started_at": 0.0,
+    "finished_at": 0.0,
+    "updated_at": "",
+    "total_eligible": 0,
+    "scanned_count": 0,
+    "progress_pct": 0,
+    "hits": [],
+    "last_refresh_bj_date": "",
+    "refreshed_after_close": False,
+}
+
+
+def _bj_now() -> datetime:
+    return datetime.now(BJ_TZ)
+
+
+def _needs_post_close_refresh(last_bj_date: str, refreshed_after_close: bool) -> bool:
+    """交易日（周一至周五）北京时间 15:05 收盘后，若还未拉过今日收盘数据，返回 True"""
+    now = _bj_now()
+    if now.weekday() >= 5:
+        return False
+    today_str = now.strftime("%Y-%m-%d")
+    after_close = (now.hour > 15) or (now.hour == 15 and now.minute >= 5)
+    if after_close and (last_bj_date != today_str or not refreshed_after_close):
+        return True
+    return False
 
 
 def _load_seed() -> Dict[str, Any]:
@@ -398,20 +433,227 @@ def _bg_refresh_klines(force: bool = False) -> None:
                     _STATE["kline_map"][sym] = kdict
                 _STATE["kline_refreshed_count"] = done_cnt
 
+    now_bj = _bj_now()
     with _LOCK:
         _STATE["status"] = "done"
-        _STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _STATE["updated_at"] = now_bj.strftime("%Y-%m-%d %H:%M:%S")
         _STATE["last_refresh_ts"] = time.time()
+        _STATE["last_refresh_bj_date"] = now_bj.strftime("%Y-%m-%d")
+        _STATE["refreshed_after_close"] = (now_bj.hour > 15) or (now_bj.hour == 15 and now_bj.minute >= 5)
 
 
 def start_wyckoff_refresh_async(force: bool = False) -> None:
     with _LOCK:
         if _STATE["status"] == "running":
             return
-        if not force and _STATE["status"] == "done" and (time.time() - _STATE["last_refresh_ts"] < 1800):
+        need_pc = _needs_post_close_refresh(_STATE["last_refresh_bj_date"], _STATE["refreshed_after_close"])
+        if not force and not need_pc and _STATE["status"] == "done" and (time.time() - _STATE["last_refresh_ts"] < 1800):
             return
-    t = threading.Thread(target=_bg_refresh_klines, args=(force,), daemon=True)
+    t = threading.Thread(target=_bg_refresh_klines, args=(force or need_pc,), daemon=True)
     t.start()
+
+
+# =====================================================================
+# 全 A 威科夫吸筹箱体自动重扫引擎（剔除 ST / 北交所 / 银行 / 券商 / >=200亿）
+# =====================================================================
+def _count_spaced_touches(arr: np.ndarray, lo_bound: float, hi_bound: float, min_gap: int = 3) -> int:
+    cnt = 0
+    last_i = -999
+    for i, val in enumerate(arr):
+        if lo_bound <= val <= hi_bound and (i - last_i) >= min_gap:
+            cnt += 1
+            last_i = i
+    return cnt
+
+
+def _detect_wyckoff_box(
+    sym: str,
+    quote: Dict[str, Any],
+    df: pd.DataFrame,
+    bench_ret_20d: float,
+) -> Optional[Dict[str, Any]]:
+    """严格按威科夫密集区箱体铁律筛选全新吸筹箱体"""
+    if df is None or len(df) < 60:
+        return None
+    sub = df.tail(90).reset_index(drop=True)
+    closes = sub["close"].astype(float).to_numpy()
+    opens = sub["open"].astype(float).to_numpy()
+    highs = sub["high"].astype(float).to_numpy()
+    lows = sub["low"].astype(float).to_numpy()
+    vols = sub["volume"].astype(float).to_numpy()
+
+    # 用近 75 个交易日作为箱体密集区窗口，剔除单日尖峰
+    win = min(75, len(closes))
+    w_c = closes[-win:]
+    w_h = highs[-win:]
+    w_l = lows[-win:]
+
+    trigger = round(float(0.5 * np.percentile(w_c, 95) + 0.5 * np.percentile(w_h, 90)), 2)
+    box_lo = round(float(0.5 * np.percentile(w_c, 8) + 0.5 * np.percentile(w_l, 10)), 2)
+    if box_lo <= 0 or trigger <= box_lo:
+        return None
+
+    amp = (trigger - box_lo) / box_lo
+    if not (0.12 <= amp <= 0.38):
+        return None
+
+    # 上下沿各至少 2 次有效触碰
+    top_touches = _count_spaced_touches(w_h, trigger * 0.97, trigger * 1.04, min_gap=3)
+    bot_touches = _count_spaced_touches(w_l, box_lo * 0.96, box_lo * 1.03, min_gap=3)
+    if top_touches < 2 or bot_touches < 2:
+        return None
+
+    # 现价必须在可操作区间（箱体下沿附近 ~ 刚突破上沿8%以内）
+    close_now = float(quote.get("price") or closes[-1])
+    if close_now < box_lo * 0.96 or close_now > trigger * 1.08:
+        return None
+
+    # 区间位置中低位（近90日位置 <= 68%，或在突破临界 <= 80%）
+    hi_all, lo_all = float(np.max(highs)), float(np.min(lows))
+    pos = int(round((close_now - lo_all) / (hi_all - lo_all) * 100)) if hi_all > lo_all else 50
+    if pos > 72 and close_now < trigger:
+        return None
+
+    # 近 20 日阳量占优
+    up_v = [vols[i] for i in range(-20, 0) if closes[i] >= opens[i]]
+    dn_v = [vols[i] for i in range(-20, 0) if closes[i] < opens[i]]
+    avg_up = float(np.mean(up_v)) if up_v else 0.0
+    avg_dn = float(np.mean(dn_v)) if dn_v else 1.0
+    bull_vol_ratio = (avg_up / avg_dn) if avg_dn > 0 else 1.0
+    if bull_vol_ratio < 1.05:
+        return None
+
+    code6 = quote.get("code") or sym[2:]
+    ts_code = f"{code6}.{'SH' if sym.startswith('sh') else 'SZ'}"
+    compact_k = _df_to_compact_k(sub, max_bars=90)
+    base_item = {
+        "code": code6,
+        "ts_code": ts_code,
+        "symbol": sym,
+        "name": quote.get("name", code6),
+        "box_lo": box_lo,
+        "trigger": trigger,
+        "v_ratio": 1.0,
+        "pos": pos,
+        "status": "箱体内观察",
+        "remark": f"全A自动扫描新发现（窗{win}日,振幅{amp*100:.1f}%,上触{top_touches}/下触{bot_touches},阳量比{bull_vol_ratio:.2f}）",
+        "need_check": True,
+        "verified": False,
+        "close": close_now,
+        "chg": float(quote.get("chg_pct") or 0),
+        "date": compact_k.get("last_date", ""),
+    }
+    return _evaluate_candidate(base_item, quote, compact_k, None, bench_ret_20d)
+
+
+def _bg_full_wyckoff_scan(force: bool = False) -> None:
+    try:
+        seed = _load_seed()
+        existing_codes = {c["code"] for c in seed.get("candidates", [])}
+
+        raw_codes: List[str] = []
+        if ALL_A_CODES_FILE.exists():
+            raw_codes = json.loads(ALL_A_CODES_FILE.read_text(encoding="utf-8"))
+        # 剔除北交所与非主板/创业板/科创板代码
+        syms: List[str] = []
+        seen = set()
+        for c in raw_codes:
+            c6 = str(c).strip()
+            if c6.startswith(("4", "8", "9")) or c6 in BROKER_CODES or c6 in existing_codes:
+                continue
+            s = normalize_symbol(c6)
+            if s and s not in seen:
+                seen.add(s)
+                syms.append(s)
+
+        market = _compute_traffic_light()
+        bench_ret_20d = float(market.get("gz2000", {}).get("ret_20d") or 0.0)
+        quotes = fetch_tx_quotes(syms) if syms else {}
+
+        eligible: List[tuple[str, Dict[str, Any]]] = []
+        for s, q in quotes.items():
+            name = q.get("name", "")
+            mv = float(q.get("float_mv_yi") or 0)
+            amt = float(q.get("amount_yi") or 0)
+            if not name or "ST" in name.upper() or "退" in name or "银行" in name:
+                continue
+            if mv <= 0 or mv >= 200.0:
+                continue
+            if amt < 0.3:  # 日成交额 < 3000万过滤低流动性
+                continue
+            eligible.append((s, q))
+
+        # 优先扫描成交活跃的标的，按成交额降序
+        eligible.sort(key=lambda x: -float(x[1].get("amount_yi") or 0))
+
+        with _FULL_WK_LOCK:
+            _FULL_WK_STATE["total_eligible"] = len(eligible)
+            _FULL_WK_STATE["scanned_count"] = 0
+            _FULL_WK_STATE["progress_pct"] = 0
+            _FULL_WK_STATE["hits"] = []
+
+        hits: List[Dict[str, Any]] = []
+        scanned = 0
+
+        def _scan_one(pair: tuple[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            s, q = pair
+            df = fetch_tx_kline(s, days=100, allow_cache=not force)
+            return _detect_wyckoff_box(s, q, df, bench_ret_20d)
+
+        with ThreadPoolExecutor(max_workers=12) as ex:
+            futs = [ex.submit(_scan_one, p) for p in eligible]
+            for f in as_completed(futs):
+                scanned += 1
+                res = f.result()
+                if res:
+                    hits.append(res)
+                if scanned % 40 == 0 or scanned == len(eligible):
+                    hits_sorted = sorted(hits, key=lambda x: (not x["is_focus"], abs(x["to_trigger_pct"])))
+                    with _FULL_WK_LOCK:
+                        _FULL_WK_STATE["scanned_count"] = scanned
+                        _FULL_WK_STATE["progress_pct"] = int(round(scanned / max(1, len(eligible)) * 100))
+                        _FULL_WK_STATE["hits"] = hits_sorted[:120]
+
+        now_bj = _bj_now()
+        with _FULL_WK_LOCK:
+            _FULL_WK_STATE["status"] = "done"
+            _FULL_WK_STATE["finished_at"] = time.time()
+            _FULL_WK_STATE["updated_at"] = now_bj.strftime("%Y-%m-%d %H:%M:%S")
+            _FULL_WK_STATE["last_refresh_bj_date"] = now_bj.strftime("%Y-%m-%d")
+            _FULL_WK_STATE["refreshed_after_close"] = (now_bj.hour > 15) or (now_bj.hour == 15 and now_bj.minute >= 5)
+    except Exception:
+        with _FULL_WK_LOCK:
+            _FULL_WK_STATE["status"] = "done"
+
+
+def start_wyckoff_full_scan_async(force: bool = False) -> Dict[str, Any]:
+    with _FULL_WK_LOCK:
+        if _FULL_WK_STATE["status"] == "running":
+            return get_wyckoff_full_scan()
+        need_pc = _needs_post_close_refresh(
+            _FULL_WK_STATE["last_refresh_bj_date"],
+            _FULL_WK_STATE["refreshed_after_close"],
+        )
+        if not force and not need_pc and _FULL_WK_STATE["status"] == "done" and (time.time() - _FULL_WK_STATE["finished_at"] < 1800):
+            return get_wyckoff_full_scan()
+        _FULL_WK_STATE["status"] = "running"
+        _FULL_WK_STATE["started_at"] = time.time()
+    t = threading.Thread(target=_bg_full_wyckoff_scan, args=(force or need_pc,), daemon=True)
+    t.start()
+    return get_wyckoff_full_scan()
+
+
+def get_wyckoff_full_scan() -> Dict[str, Any]:
+    with _FULL_WK_LOCK:
+        return {
+            "status": _FULL_WK_STATE["status"],
+            "updated_at": _FULL_WK_STATE["updated_at"],
+            "total_eligible": _FULL_WK_STATE["total_eligible"],
+            "scanned_count": _FULL_WK_STATE["scanned_count"],
+            "progress_pct": _FULL_WK_STATE["progress_pct"],
+            "hit_count": len(_FULL_WK_STATE["hits"]),
+            "hits": list(_FULL_WK_STATE["hits"]),
+        }
 
 
 def get_wyckoff_dashboard(force: bool = False) -> Dict[str, Any]:

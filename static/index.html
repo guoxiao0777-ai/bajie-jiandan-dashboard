@@ -808,6 +808,19 @@
 
       <section class="card">
         <div class="wk-toolbar">
+          <div class="wk-bar-row" style="border-bottom:1px solid var(--border);padding-bottom:10px;">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button class="tab active" id="wkPoolCurated" style="font-weight:700;padding:6px 12px;">📌 我的精选池 (<span id="wkPoolCuratedCnt">167</span>)</button>
+              <button class="tab" id="wkPoolDiscovered" style="font-weight:700;padding:6px 12px;">🔎 全A新发现箱体 (<span id="wkPoolDiscCnt">0</span>)</button>
+              <button class="btn primary" id="wkBtnRescanAll">🔄 立即重扫全A箱体</button>
+              <span class="hint" id="wkScanProgressTxt">每日交易日 15:15 / 17:05 自动收盘更新</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn primary" id="wkBtnFinal">📌 定版清单 (<span id="wkFinalCnt">0</span>)</button>
+              <button class="btn" id="wkBtnExportTHS">⬇ 导出同花顺(.txt)</button>
+            </div>
+          </div>
+
           <div class="wk-bar-row">
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
               <input type="text" id="wkSearch" class="wk-search" placeholder="🔍 搜名称 / 6位代码" />
@@ -817,10 +830,6 @@
               <button class="tab" data-wk-filter="spring">🩹 Spring宽限 (<span id="wkCntSpring">0</span>)</button>
               <button class="tab" data-wk-filter="near_lo">🎯 贴近下沿 (<span id="wkCntNearLo">0</span>)</button>
               <button class="tab" data-wk-filter="need_check">⚠️ 待人工核 (<span id="wkCntNeed">0</span>)</button>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn primary" id="wkBtnFinal">📌 定版清单 (<span id="wkFinalCnt">0</span>)</button>
-              <button class="btn" id="wkBtnExportTHS">⬇ 导出同花顺(.txt)</button>
             </div>
           </div>
           <div class="wk-bar-row">
@@ -877,7 +886,7 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/wyckoff.js?v=2"></script>
+  <script src="/static/wyckoff.js?v=3"></script>
 
   <script>
     let currentMode = "all";
