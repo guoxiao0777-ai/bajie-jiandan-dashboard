@@ -1,0 +1,1230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>八姐·煎蛋 &amp; 威科夫 双核看盘面板</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #121722;
+      --panel-2: #171d2b;
+      --border: #232c3f;
+      --text: #e6edf7;
+      --muted: #8b98b0;
+      --red: #ef5350;      /* A股红涨 */
+      --red-bg: rgba(239, 83, 80, 0.14);
+      --green: #26a69a;    /* A股绿跌 */
+      --green-bg: rgba(38, 166, 154, 0.14);
+      --amber: #f5b942;
+      --amber-bg: rgba(245, 185, 66, 0.14);
+      --blue: #4f8cff;
+      --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+      --sans: "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    .wrap {
+      max-width: 1520px;
+      margin: 0 auto;
+      padding: 16px 20px 28px;
+    }
+    /* Top Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+    }
+    .brand h1 {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+    }
+    .brand .sub {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .btn:hover { border-color: var(--blue); color: #fff; }
+    .btn.primary {
+      background: rgba(79, 140, 255, 0.16);
+      border-color: rgba(79, 140, 255, 0.5);
+      color: #a8c7ff;
+    }
+    .btn.primary:hover { background: rgba(79, 140, 255, 0.28); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* Cards & Layout */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .card-title .num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--blue);
+    }
+    .hint { color: var(--muted); font-size: 12px; }
+
+    /* Section 1: Market Switch */
+    .switch-grid {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr 1.1fr;
+      gap: 14px;
+      margin-bottom: 12px;
+    }
+    .subbox {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .label-sm { color: var(--muted); font-size: 11px; margin-bottom: 6px; display: flex; justify-content: space-between; }
+    .big-num {
+      font-family: var(--mono);
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .badge {
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+    }
+    .badge.attack { background: var(--red-bg); color: var(--red); border-color: rgba(239,83,80,0.35); }
+    .badge.neutral { background: var(--amber-bg); color: var(--amber); border-color: rgba(245,185,66,0.35); }
+    .badge.warning { background: var(--green-bg); color: var(--green); border-color: rgba(38,166,154,0.35); }
+
+    /* Volume Gauge */
+    .gauge-wrap { margin-top: 10px; }
+    .gauge-track {
+      position: relative;
+      height: 8px;
+      background: #1f2738;
+      border-radius: 999px;
+      overflow: visible;
+    }
+    .gauge-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+    .gauge-mark {
+      position: absolute;
+      top: -4px;
+      width: 2px;
+      height: 16px;
+      background: #6b7a99;
+    }
+    .gauge-labels {
+      position: relative;
+      height: 18px;
+      margin-top: 5px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .gauge-labels span { position: absolute; transform: translateX(-50%); }
+
+    /* Breadth Bar */
+    .breadth-bar {
+      display: flex;
+      height: 8px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: #1f2738;
+      margin: 8px 0;
+    }
+    .breadth-up { background: var(--red); }
+    .breadth-flat { background: #5a667e; }
+    .breadth-down { background: var(--green); }
+
+    .indices-strip {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+    }
+    .idx-pill {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .idx-pill .n { font-family: var(--sans); color: var(--muted); font-size: 12px; }
+
+    /* Main 2-column area */
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.05fr;
+      gap: 16px;
+      margin-top: 16px;
+      align-items: start;
+    }
+
+    /* Tables */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    th {
+      text-align: left;
+      color: var(--muted);
+      font-weight: 500;
+      font-size: 11.5px;
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    td {
+      padding: 8px 8px;
+      border-bottom: 1px solid rgba(35, 44, 63, 0.55);
+      white-space: nowrap;
+    }
+    tr:hover td { background: rgba(255, 255, 255, 0.025); }
+    .mono { font-family: var(--mono); }
+    .r { text-align: right; }
+    .up { color: var(--red); }
+    .down { color: var(--green); }
+    .tag {
+      display: inline-block;
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 4px;
+      font-weight: 600;
+    }
+    .tag-golden { background: var(--red-bg); color: var(--red); border: 1px solid rgba(239,83,80,0.4); }
+    .tag-bull { background: rgba(79,140,255,0.16); color: #8ab4ff; }
+    .tag-weak { background: #1e2536; color: var(--muted); }
+    .tag-warn { background: var(--amber-bg); color: var(--amber); }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 6px;
+    }
+    .tab {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .tab.active {
+      color: #fff;
+      border-color: var(--blue);
+      background: rgba(79,140,255,0.16);
+    }
+
+    .custom-box {
+      display: none;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .custom-box.show { display: flex; }
+    .custom-box input {
+      flex: 1;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12px;
+      outline: none;
+    }
+    .custom-box input:focus { border-color: var(--blue); }
+
+    .collapse-btn {
+      width: 100%;
+      margin-top: 10px;
+      background: transparent;
+      border: 1px dashed var(--border);
+      color: var(--muted);
+      padding: 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .collapse-btn:hover { color: var(--text); border-color: var(--blue); }
+
+    .empty {
+      text-align: center;
+      padding: 28px 12px;
+      color: var(--muted);
+    }
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: #1f2a40;
+      border: 1px solid var(--blue);
+      color: #fff;
+      padding: 9px 14px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+    .toast.show { opacity: 1; }
+
+    @media (max-width: 1120px) {
+      .switch-grid, .main-grid { grid-template-columns: 1fr; }
+      .indices-strip { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    /* 双核主视图切换器 */
+    .main-nav {
+      display: inline-flex;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 4px;
+    }
+    .main-nav-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+    .main-nav-btn.active {
+      background: rgba(79, 140, 255, 0.2);
+      color: #fff;
+      box-shadow: inset 0 0 0 1px rgba(79, 140, 255, 0.5);
+    }
+    .nav-pill {
+      display: inline-block;
+      background: rgba(245, 185, 66, 0.2);
+      color: var(--amber);
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 0 6px;
+      border-radius: 999px;
+      margin-left: 4px;
+    }
+
+    /* 威科夫模块样式 */
+    .wk-traffic {
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 14px;
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wk-light-red { background: rgba(239, 83, 80, 0.08); border-color: rgba(239, 83, 80, 0.45); }
+    .wk-light-yellow { background: rgba(245, 185, 66, 0.08); border-color: rgba(245, 185, 66, 0.45); }
+    .wk-light-green { background: rgba(38, 166, 154, 0.08); border-color: rgba(38, 166, 154, 0.45); }
+    .wk-traffic-main {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .wk-light-title { font-size: 15px; font-weight: 700; white-space: nowrap; }
+    .wk-pill-cap {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .wk-pill-danger {
+      background: var(--red-bg);
+      color: var(--red);
+      border: 1px solid rgba(239, 83, 80, 0.4);
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .wk-pill-ok {
+      background: var(--green-bg);
+      color: var(--green);
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .wk-sync-tag { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .wk-traffic-indices {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+    }
+    .wk-idx-item { white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
+    .wk-idx-ma { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+
+    .wk-rules-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .wk-rule-item {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+    }
+    .wk-rule-item b { color: var(--text); display: block; margin-bottom: 3px; }
+
+    .wk-toolbar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .wk-bar-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .wk-search {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      width: 190px;
+      outline: none;
+    }
+    .wk-search:focus { border-color: var(--blue); }
+
+    .wk-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+      gap: 14px;
+    }
+    .wk-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wk-card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .wk-name { font-size: 14.5px; }
+    .wk-code { color: var(--muted); font-size: 12px; margin-left: 4px; }
+    .wk-mv { color: var(--muted); font-size: 11px; margin-left: 5px; font-family: var(--mono); }
+    .wk-rs {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-weight: 600;
+    }
+    .wk-rs-up { background: var(--red-bg); color: var(--red); }
+    .wk-rs-dn { background: var(--green-bg); color: var(--green); }
+    .wk-card-sub {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+    }
+    .wk-phase { color: #a8c7ff; background: rgba(79,140,255,0.12); padding: 1px 6px; border-radius: 4px; }
+    .wk-qual { color: var(--amber); background: var(--amber-bg); padding: 1px 6px; border-radius: 4px; }
+    .wk-metrics {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 12px;
+      background: var(--panel-2);
+      padding: 6px 9px;
+      border-radius: 6px;
+    }
+    .wk-metrics .k { color: var(--muted); margin-right: 3px; font-size: 11px; }
+    .wk-amber { color: var(--amber); }
+    .wk-range-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .wk-range-bar {
+      flex: 1;
+      height: 5px;
+      background: #1f2738;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .wk-range-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--green), var(--amber));
+      border-radius: 999px;
+    }
+    .wk-canvas-wrap {
+      position: relative;
+      background: #0e131d;
+      border: 1px solid rgba(35,44,63,0.7);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .wk-canvas { width: 100%; display: block; touch-action: none; }
+    .wk-zoom-btn {
+      position: absolute;
+      top: 5px;
+      left: 6px;
+      background: rgba(18, 23, 34, 0.85);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .wk-zoom-btn:hover { color: #fff; border-color: var(--blue); }
+    .wk-card-foot { display: flex; gap: 6px; }
+    .wk-card-foot .btn:first-child { flex: 1; }
+    .wk-btn-confirmed { background: rgba(38,166,154,0.16); border-color: rgba(38,166,154,0.5); color: #6be0d3; }
+    .wk-btn-edited { background: rgba(245,185,66,0.16); border-color: rgba(245,185,66,0.55); color: var(--amber); }
+    .wk-log-box {
+      font-size: 11.5px;
+      color: var(--muted);
+      background: #0e131d;
+      padding: 7px 9px;
+      border-radius: 6px;
+      line-height: 1.5;
+      word-break: break-all;
+    }
+
+    /* 弹窗 */
+    .wk-modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 999;
+      padding: 16px;
+    }
+    .wk-modal.show { display: flex; }
+    .wk-modal-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      width: 100%;
+      max-width: 820px;
+      max-height: 90vh;
+      overflow-y: auto;
+    }
+    .wk-final-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 0;
+      border-bottom: 1px solid rgba(35,44,63,0.6);
+      font-size: 12.5px;
+      gap: 8px;
+    }
+    @media (max-width: 640px) {
+      .wrap { padding: 10px 10px 24px; }
+      .wk-grid { grid-template-columns: 1fr; }
+      .wk-search { width: 100%; }
+      .wk-sync-tag { margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand">
+        <h1>八姐·煎蛋 &amp; 威科夫 看盘面板</h1>
+        <span class="sub" id="statTime">正在加载最新行情...</span>
+      </div>
+      <div class="main-nav">
+        <button class="main-nav-btn active" id="navBajie">📊 八姐·异动收复</button>
+        <button class="main-nav-btn" id="navWyckoff">📦 威科夫·箱体突破 <span class="nav-pill" id="navWkFocusCnt">--</span></button>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="btnCopyBrief">复制盘面摘要（喂给 Skill）</button>
+        <button class="btn" id="btnRefresh">强制刷新</button>
+      </div>
+    </div>
+
+    <div id="viewBajie">
+    <!-- 模块 1：大盘量能总开关 -->
+    <section class="card">
+      <div class="card-head">
+        <div class="card-title"><span class="num">1</span> 大盘量能总开关（举哑铃量能 · 13/55均量线 · 涨跌家数）</div>
+        <div class="hint" id="regimeHint">—</div>
+      </div>
+
+      <div class="switch-grid">
+        <div class="subbox">
+          <div class="label-sm">
+            <span>两市合并成交额</span>
+            <span class="mono">标尺：1.7万亿 / 2.1万亿 / 2.5万亿</span>
+          </div>
+          <div class="big-num">
+            <span id="totalAmt">--</span>
+            <span style="font-size:13px;color:var(--muted);font-weight:400;">万亿</span>
+            <span class="badge neutral" id="regimeBadge">加载中</span>
+          </div>
+          <div class="gauge-wrap">
+            <div class="gauge-track">
+              <div class="gauge-fill" id="amtFill" style="width:0%;background:var(--amber);"></div>
+              <div class="gauge-mark" style="left:56.67%;" title="1.7万亿 缩量警戒线"></div>
+              <div class="gauge-mark" style="left:70%;" title="2.1万亿 放量攻击线"></div>
+              <div class="gauge-mark" style="left:83.33%;" title="2.5万亿 压力线"></div>
+            </div>
+            <div class="gauge-labels">
+              <span style="left:0%;transform:none;">0</span>
+              <span style="left:56.67%;color:var(--green);">1.7警戒</span>
+              <span style="left:70%;color:var(--amber);">2.1攻击</span>
+              <span style="left:83.33%;color:var(--red);">2.5压力</span>
+              <span style="left:100%;transform:translateX(-100%);">3.0万亿</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="subbox">
+          <div class="label-sm"><span>13 / 55 均量线状态</span><span class="mono" id="tradeDate">—</span></div>
+          <div style="font-size:17px;font-weight:700;margin:6px 0 10px;" id="maStatus">--</div>
+          <div style="display:flex;gap:14px;font-family:var(--mono);font-size:12px;color:var(--muted);">
+            <span>量 / MA13: <b id="ratio13" style="color:var(--text);">--</b></span>
+            <span>量 / MA55: <b id="ratio55" style="color:var(--text);">--</b></span>
+          </div>
+        </div>
+
+        <div class="subbox">
+          <div class="label-sm"><span>全 A 涨跌家数比</span><span class="mono" id="activityTxt">活跃度 --</span></div>
+          <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:13px;font-weight:600;">
+            <span class="up">涨 <span id="upCnt">--</span></span>
+            <span style="color:var(--muted);">平 <span id="flatCnt">--</span></span>
+            <span class="down">跌 <span id="downCnt">--</span></span>
+          </div>
+          <div class="breadth-bar">
+            <div class="breadth-up" id="bUp" style="width:50%;"></div>
+            <div class="breadth-flat" id="bFlat" style="width:0%;"></div>
+            <div class="breadth-down" id="bDown" style="width:50%;"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:11.5px;color:var(--muted);">
+            <span>涨停 <b class="up" id="limUp">--</b> 家</span>
+            <span>跌停 <b class="down" id="limDown">--</b> 家</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="indices-strip" id="indicesStrip"></div>
+    </section>
+
+    <!-- 主体左右两区 -->
+    <div class="main-grid">
+      <!-- 模块 2：全行业 ETF EXPMA(7, 50) 金叉雷达 -->
+      <section class="card">
+        <div class="card-head">
+          <div class="card-title"><span class="num">2</span> 全行业 ETF EXPMA(7, 50) 金叉雷达</div>
+          <div class="hint" id="etfSummary">按总成交额排序 · 自动过滤低流动性</div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>ETF / 代码</th>
+                <th>行业</th>
+                <th class="r">现价</th>
+                <th class="r">涨跌幅</th>
+                <th class="r">成交额</th>
+                <th class="r">状态</th>
+              </tr>
+            </thead>
+            <tbody id="etfStrongBody">
+              <tr><td colspan="6" class="empty">正在扫描行业 ETF 池...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <button class="collapse-btn" id="btnToggleWeak" style="display:none;">展开未金叉 / 震荡 ETF</button>
+        <div id="etfWeakWrap" style="display:none;margin-top:8px;overflow-x:auto;">
+          <table>
+            <tbody id="etfWeakBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 模块 3：10日最大真阴量“异动量快速收复”扫描器 -->
+      <section class="card">
+        <div class="card-head">
+          <div class="card-title"><span class="num">3</span> 10日最大真阴量“异动量快速收复”</div>
+          <div class="tabs">
+            <button class="tab active" data-mode="all">全A全部(&lt;200亿)</button>
+            <button class="tab" data-mode="top300">活跃Top300</button>
+            <button class="tab" data-mode="hs300">沪深300</button>
+            <button class="tab" data-mode="zz500">中证500</button>
+            <button class="tab" data-mode="etf">行业ETF</button>
+            <button class="tab" data-mode="custom">自定义</button>
+          </div>
+        </div>
+
+        <div class="custom-box" id="customBox">
+          <input type="text" id="customInput" placeholder="输入 6 位代码（空格或逗号分隔），如：300308, 300502, 512480" />
+          <button class="btn primary" id="btnCustomScan">扫描</button>
+        </div>
+
+        <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="tab active" id="subTabPending" style="font-weight:600;">🎯 明日备选·待收复预警 (<span id="pendingCnt">0</span>)</button>
+            <button class="tab" id="subTabRecovered">✅ 今日已收复 (<span id="recoveredCnt">0</span>)</button>
+          </div>
+          <button class="btn" id="btnExportTHS" title="导出纯6位代码TXT文件，同花顺/通达信/东方财富均可一键导入自选板块">⬇ 导出同花顺(.txt)</button>
+        </div>
+
+        <div class="hint" id="scanSummary" style="margin-bottom:8px;">
+          盘后提前锁定已出“10日最大真阴量”且未破底标的，按距明日突破预警价由近到远排序，方便晚间复盘设预警
+        </div>
+
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr id="scanTheadRow">
+                <th>标的 / 代码</th>
+                <th class="r">现价</th>
+                <th class="r">异动量日</th>
+                <th class="r">明日预警价(高 / 距触发)</th>
+                <th class="r">硬止损(低 / 距损)</th>
+              </tr>
+            </thead>
+            <tbody id="scanBody">
+              <tr><td colspan="5" class="empty">正在扫描异动量标的...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+    </div><!-- /viewBajie -->
+
+    <!-- 视图 2：威科夫·箱体突破看板 -->
+    <div id="viewWyckoff" style="display:none;">
+      <div id="wkTrafficBox" class="wk-traffic wk-light-red">
+        <div class="wk-traffic-main"><span class="wk-light-title">正在同步威科夫大盘红绿灯...</span></div>
+      </div>
+
+      <section class="card" style="margin-bottom:14px;">
+        <div class="card-head" style="margin-bottom:0;">
+          <div class="card-title"><span class="num">铁</span> 威科夫箱体突破铁律 v2.0（防量化增强版）</div>
+          <button class="btn" id="wkToggleRules">展开查看威科夫箱体铁律 v2.0 ▼</button>
+        </div>
+        <div id="wkRulesBody" class="wk-rules-grid" style="display:none;">
+          <div class="wk-rule-item"><b>1. 吸筹箱体与排雷</b>密集区画上下沿（剔除单日尖峰），上下沿至少各触碰 2 次，阳量占优，剔除 ST / 北交所 / 银行 / 市值 ≥200 亿。</div>
+          <div class="wk-rule-item"><b>2. Spring 假摔 3 日宽限</b>缩量（量比 &lt;1.1）跌破箱体下沿不直接淘汰，给 3 个交易日宽限；缩量收回箱体留池，放量破位或超 3 日淘汰。</div>
+          <div class="wk-rule-item"><b>3. 买点①（5%）防量化过滤</b>放量（≥20日均量×1.8~2）收上触发价（14:45 确认，次日高开 &gt;3% 放弃），优先选<b>收盘在K线上半部 + 突破前缩量蓄势</b>标的。</div>
+          <div class="wk-rule-item"><b>4. 买点②（加5%）与三档退出</b>突破后 3~10 日缩量回踩守住上沿再出阳放量加仓；跌回箱体内次日开盘止损；T1 涨 1 倍箱高减半，T2 天量滞涨/缩量不过前高减半，T3 跌破日线 LPS 清仓。</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="wk-toolbar">
+          <div class="wk-bar-row">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <input type="text" id="wkSearch" class="wk-search" placeholder="🔍 搜名称 / 6位代码" />
+              <button class="tab active" data-wk-filter="focus" style="font-weight:600;">🔥 一级临战 (<span id="wkCntFocus">0</span>)</button>
+              <button class="tab" data-wk-filter="all">全部 (<span id="wkCntAll">0</span>)</button>
+              <button class="tab" data-wk-filter="buy">🚀 买点触发 (<span id="wkCntBuy">0</span>)</button>
+              <button class="tab" data-wk-filter="spring">🩹 Spring宽限 (<span id="wkCntSpring">0</span>)</button>
+              <button class="tab" data-wk-filter="near_lo">🎯 贴近下沿 (<span id="wkCntNearLo">0</span>)</button>
+              <button class="tab" data-wk-filter="need_check">⚠️ 待人工核 (<span id="wkCntNeed">0</span>)</button>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn primary" id="wkBtnFinal">📌 定版清单 (<span id="wkFinalCnt">0</span>)</button>
+              <button class="btn" id="wkBtnExportTHS">⬇ 导出同花顺(.txt)</button>
+            </div>
+          </div>
+          <div class="wk-bar-row">
+            <div class="hint">💡 金色虚线 = 触发价（上下拖动实时重算并自动本地防丢保存）；点击「🔍 放大」可查看 90 日高清 K 线并精确微调上下沿。</div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <span class="hint">排序：</span>
+              <button class="tab active" data-wk-sort="dist">距触发最近</button>
+              <button class="tab" data-wk-sort="rs">RS相对强弱</button>
+              <button class="tab" data-wk-sort="vol">量能最强</button>
+              <button class="tab" data-wk-sort="pos">位置最低</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="wkGrid" class="wk-grid"></div>
+        <div id="wkMoreWrap" style="display:none;margin-top:12px;">
+          <button class="collapse-btn" id="wkMoreBtn">展开更多</button>
+        </div>
+      </section>
+    </div><!-- /viewWyckoff -->
+  </div>
+
+  <!-- 威科夫 K 线放大弹窗 -->
+  <div id="wkZoomModal" class="wk-modal">
+    <div class="wk-modal-box">
+      <div class="card-head">
+        <div class="card-title" id="wkZoomTitle">K线大图</div>
+        <button class="btn" id="wkZoomClose">关闭 ✕</button>
+      </div>
+      <canvas id="wkZoomCanvas" style="width:100%;display:block;background:#0e131d;border-radius:8px;margin-bottom:12px;"></canvas>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+        <label class="hint">触发价(上沿)：<input id="wkZoomTrig" type="number" step="0.01" class="wk-search" style="width:100px;" /></label>
+        <label class="hint">箱体下沿：<input id="wkZoomLo" type="number" step="0.01" class="wk-search" style="width:100px;" /></label>
+        <button class="btn primary" id="wkZoomSave">保存上下沿并加入定版</button>
+      </div>
+      <div class="wk-log-box" id="wkZoomRemark"></div>
+    </div>
+  </div>
+
+  <!-- 威科夫定版清单弹窗 -->
+  <div id="wkFinalModal" class="wk-modal">
+    <div class="wk-modal-box" style="max-width:620px;">
+      <div class="card-head">
+        <div class="card-title">📌 定版清单（已自动写入浏览器本地缓存，刷新不丢）</div>
+        <button class="btn" id="wkFinalClose">关闭 ✕</button>
+      </div>
+      <div id="wkFinalList" style="max-height:52vh;overflow-y:auto;margin-bottom:12px;"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+        <button class="btn" id="wkFinalClear">清空清单</button>
+        <button class="btn" id="wkFinalSync">同步保存到服务端</button>
+        <button class="btn primary" id="wkFinalCopy">📋 一键复制清单</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="/static/wyckoff.js?v=2"></script>
+
+  <script>
+    let currentMode = "all";
+    let scanView = "pending"; // pending (明日备选) | recovered (今日已收复)
+    let lastSkillBrief = "";
+    let weakExpanded = false;
+    let pollTimer = null;
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2200);
+    }
+
+    function fmtPct(v) {
+      const s = (v >= 0 ? "+" : "") + Number(v).toFixed(2) + "%";
+      return `<span class="${v >= 0 ? "up" : "down"}">${s}</span>`;
+    }
+
+    function renderMarket(m) {
+      document.getElementById("statTime").textContent = `数据时间：${m.stat_time}`;
+      document.getElementById("tradeDate").textContent = m.trade_date;
+      document.getElementById("totalAmt").textContent = Number(m.total_amount_wan_yi).toFixed(2);
+      document.getElementById("regimeHint").textContent = m.regime.hint;
+
+      const badge = document.getElementById("regimeBadge");
+      badge.textContent = m.regime.label;
+      badge.className = "badge " + m.regime.level;
+
+      const pct = Math.min(100, Math.max(0, (m.total_amount_wan_yi / 3.0) * 100));
+      const fill = document.getElementById("amtFill");
+      fill.style.width = pct + "%";
+      fill.style.background =
+        m.regime.level === "attack" ? "var(--red)" :
+        m.regime.level === "neutral" ? "var(--amber)" : "var(--green)";
+
+      document.getElementById("maStatus").textContent = m.ma13_55.status;
+      document.getElementById("ratio13").textContent = m.ma13_55.vol_ratio_13 + "x";
+      document.getElementById("ratio55").textContent = m.ma13_55.vol_ratio_55 + "x";
+
+      const b = m.breadth;
+      document.getElementById("upCnt").textContent = b.up;
+      document.getElementById("flatCnt").textContent = b.flat;
+      document.getElementById("downCnt").textContent = b.down;
+      document.getElementById("limUp").textContent = b.limit_up;
+      document.getElementById("limDown").textContent = b.limit_down;
+      document.getElementById("activityTxt").textContent = "活跃度 " + (b.activity || "--");
+
+      const tot = Math.max(1, b.up + b.flat + b.down);
+      document.getElementById("bUp").style.width = (b.up / tot * 100) + "%";
+      document.getElementById("bFlat").style.width = (b.flat / tot * 100) + "%";
+      document.getElementById("bDown").style.width = (b.down / tot * 100) + "%";
+
+      document.getElementById("indicesStrip").innerHTML = m.indices.map(idx => `
+        <div class="idx-pill">
+          <span class="n">${idx.name}</span>
+          <span>${Number(idx.price).toFixed(2)} ${fmtPct(idx.chg_pct)}</span>
+        </div>
+      `).join("");
+    }
+
+    function renderEtf(etf) {
+      document.getElementById("etfSummary").textContent =
+        `有效 ${etf.total_scanned} 只（过滤低流动性 ${etf.filtered_low_liquidity} 只）· 强势 ${etf.strong_count} 只 / 刚金叉 ${etf.golden_cross_count} 只`;
+
+      const rowHtml = (x) => {
+        const tagCls = x.state === "golden_cross" ? "tag-golden" :
+                       x.state === "bull_up" ? "tag-bull" : "tag-weak";
+        const tagTxt = x.state === "golden_cross" ? "🔥 刚金叉" : x.state_label;
+        return `
+          <tr>
+            <td><b>${x.name}</b> <span class="mono" style="color:var(--muted);">${x.code}</span></td>
+            <td style="color:var(--muted);">${x.sector}</td>
+            <td class="r mono">${Number(x.price).toFixed(3)}</td>
+            <td class="r mono">${fmtPct(x.chg_pct)}</td>
+            <td class="r mono">${Number(x.amount_yi).toFixed(2)}亿</td>
+            <td class="r"><span class="tag ${tagCls}">${tagTxt}</span></td>
+          </tr>
+        `;
+      };
+
+      const strongBody = document.getElementById("etfStrongBody");
+      strongBody.innerHTML = etf.strong.length
+        ? etf.strong.map(rowHtml).join("")
+        : `<tr><td colspan="6" class="empty">当前暂无 EXPMA(7, 50) 多头向上的强势行业 ETF，建议轻仓或观望。</td></tr>`;
+
+      const btnWeak = document.getElementById("btnToggleWeak");
+      if (etf.weak.length > 0) {
+        btnWeak.style.display = "block";
+        btnWeak.textContent = weakExpanded
+          ? `收起未金叉 / 震荡 ETF（${etf.weak.length} 只）`
+          : `展开未金叉 / 震荡 ETF（${etf.weak.length} 只）`;
+        document.getElementById("etfWeakBody").innerHTML = etf.weak.map(rowHtml).join("");
+      } else {
+        btnWeak.style.display = "none";
+      }
+    }
+
+    function renderScan(scan) {
+      const label = scan.pool_label ? `【${scan.pool_label}】` : "";
+      const isRunning = scan.status === "running";
+      const pendingList = scan.pending_hits || [];
+      const recoveredList = scan.hits || [];
+      document.getElementById("pendingCnt").textContent = pendingList.length;
+      document.getElementById("recoveredCnt").textContent = recoveredList.length;
+
+      // 非 all 模式若没有 pending_hits，自动切到已收复视图
+      const usePending = scanView === "pending" && (scan.mode === "all" || pendingList.length > 0);
+      document.getElementById("subTabPending").classList.toggle("active", usePending);
+      document.getElementById("subTabRecovered").classList.toggle("active", !usePending);
+
+      if (isRunning) {
+        const tot = scan.total_eligible || "?";
+        document.getElementById("scanSummary").textContent =
+          `${label} ⏳ 全A后台扫描中 ${scan.scanned_count}/${tot} (${scan.progress_pct || 0}%) · 明日备选 ${pendingList.length} 只 / 今日已收复 ${recoveredList.length} 只（每2.5秒自动刷新）`;
+        if (!pollTimer && currentMode === "all") {
+          pollTimer = setTimeout(async () => {
+            pollTimer = null;
+            if (currentMode !== "all") return;
+            try {
+              const r = await fetch(`/api/scan?mode=all&force=false`);
+              const s = await r.json();
+              latestScan = s;
+              renderScan(s);
+              rebuildBrief();
+            } catch {}
+          }, 2500);
+        }
+      } else {
+        if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+        document.getElementById("scanSummary").textContent = usePending
+          ? `${label} 已扫描 ${scan.scanned_count} 只 · 明日备选 ${pendingList.length} 只（已出10日最大真阴量且未破底，按距次日突破预警价由近到远排序）`
+          : `${label} 已扫描 ${scan.scanned_count} 只 · 今日已收复 ${recoveredList.length} 只（10日内站上异动量高点且 EXPMA(7) 拐头）`;
+      }
+
+      document.getElementById("scanTheadRow").innerHTML = usePending
+        ? `<th>标的 / 代码</th><th class="r">现价</th><th class="r">异动量日</th><th class="r">明日预警价(高 / 距触发)</th><th class="r">硬止损(低 / 距损)</th>`
+        : `<th>标的 / 代码</th><th class="r">现价</th><th class="r">收复天数</th><th class="r">触发位(高)</th><th class="r">硬止损(低 / 距损)</th>`;
+
+      const body = document.getElementById("scanBody");
+      const list = usePending ? pendingList : recoveredList;
+      if (!list || list.length === 0) {
+        body.innerHTML = isRunning
+          ? `<tr><td colspan="5" class="empty">正在全A扫描全部合格标的（约需30-60秒），命中标的将实时出现...</td></tr>`
+          : `<tr><td colspan="5" class="empty">当前视图暂无符合严格条件的标的（宁缺毋滥）。</td></tr>`;
+        return;
+      }
+
+      if (usePending) {
+        body.innerHTML = list.map(h => {
+          const nearTag = h.to_trigger_pct <= 3 ? ` <span class="tag tag-golden">临门一脚</span>` : "";
+          const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
+          const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
+          const dayTxt = h.days_since === 0 ? "今日" : `${h.days_since}日前`;
+          return `
+            <tr>
+              <td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${mvTag}${nearTag}</td>
+              <td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td>
+              <td class="r mono"><b>${dayTxt}</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td>
+              <td class="r mono"><b class="up">${Number(h.trigger_high).toFixed(2)}</b> <span style="color:var(--muted);">(+${h.to_trigger_pct}%)</span></td>
+              <td class="r mono"><span class="down">${Number(h.stop_low).toFixed(2)}</span> <span style="color:var(--muted);">(-${h.stop_dist_pct}%)</span>${riskWarn}</td>
+            </tr>
+          `;
+        }).join("");
+        return;
+      }
+
+      body.innerHTML = list.map(h => {
+        const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
+        const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
+        return `
+          <tr>
+            <td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${mvTag}</td>
+            <td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td>
+            <td class="r mono"><b>${h.recovery_days}日</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td>
+            <td class="r mono">${Number(h.trigger_high).toFixed(2)}</td>
+            <td class="r mono"><span class="down">${Number(h.stop_low).toFixed(2)}</span> <span style="color:var(--muted);">(-${h.stop_dist_pct}%)</span>${riskWarn}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    let latestMarket = null, latestEtf = null, latestScan = null;
+
+    function rebuildBrief() {
+      if (!latestMarket || !latestEtf || !latestScan) return;
+      const m = latestMarket, b = m.breadth, m13 = m.ma13_55;
+      const lines = [
+        `请用 bajie-jiandan Skill 帮我复核今日（${m.trade_date}）盘面与候选计划：`,
+        "",
+        "### 一、大盘量能总开关",
+        `- 两市成交额：**${m.total_amount_wan_yi} 万亿**（警戒线 1.7 / 攻击线 2.1 / 压力线 2.5）`,
+        `- 13/55 均量线：**${m13.status}**（量/MA13=${m13.vol_ratio_13}x，量/MA55=${m13.vol_ratio_55}x）`,
+        `- 全 A 涨跌家数：上涨 ${b.up} / 下跌 ${b.down} / 涨停 ${b.limit_up} / 跌停 ${b.limit_down}（活跃度 ${b.activity}）`,
+        `- 面板状态：**${m.regime.label}**`,
+        "",
+        `### 二、行业 ETF EXPMA(7,50) 强势雷达（共 ${latestEtf.strong_count} 只，刚金叉 ${latestEtf.golden_cross_count} 只）`,
+        ...latestEtf.strong.slice(0, 10).map(x => `- [${x.state_label}] ${x.name}(${x.code}) | ${x.sector} | 现价 ${x.price} (${x.chg_pct >= 0 ? "+" : ""}${x.chg_pct}%) | 成交 ${x.amount_yi}亿`),
+        "",
+        `### 三、10日最大真阴量“异动量快速收复”扫描（${latestScan.pool_label || latestScan.mode}，命中 ${latestScan.hit_count} 只）`,
+        ...(latestScan.hits.length
+          ? latestScan.hits.slice(0, 10).map(h => `- ${h.name}(${h.code}) | 现价 ${h.price} | ${h.recovery_days}日收复 | 触发位 ${h.trigger_high} | 硬止损 ${h.stop_low} (-${h.stop_dist_pct}%)`)
+          : ["- 当前扫描池暂无符合严格条件的快速收复标的。"])
+      ];
+      lastSkillBrief = lines.join("\n");
+    }
+
+    async function loadDashboard(force = false) {
+      const btn = document.getElementById("btnRefresh");
+      btn.disabled = true;
+      btn.textContent = "刷新中...";
+      const modeParam = currentMode === "custom" ? "all" : currentMode;
+      try {
+        const pMarket = fetch(`/api/market?force=${force}`).then(r => r.json()).then(m => {
+          latestMarket = m;
+          renderMarket(m);
+          rebuildBrief();
+        });
+        const pEtf = fetch(`/api/etf?force=${force}`).then(r => r.json()).then(e => {
+          latestEtf = e;
+          renderEtf(e);
+          rebuildBrief();
+        });
+        const pScan = currentMode === "custom"
+          ? Promise.resolve()
+          : fetch(`/api/scan?mode=${modeParam}&force=${force}`).then(r => r.json()).then(s => {
+              latestScan = s;
+              renderScan(s);
+              rebuildBrief();
+            });
+        await Promise.all([pMarket, pEtf, pScan]);
+        if (force) showToast("行情已刷新完成");
+      } catch (e) {
+        showToast("部分行情拉取超时，可点击刷新重试");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "强制刷新";
+      }
+    }
+
+    async function switchScanMode(mode) {
+      currentMode = mode;
+      document.querySelectorAll(".tab[data-mode]").forEach(t => t.classList.toggle("active", t.dataset.mode === mode));
+      document.getElementById("customBox").classList.toggle("show", mode === "custom");
+      if (mode === "custom") return;
+
+      document.getElementById("scanBody").innerHTML = `<tr><td colspan="5" class="empty">正在扫描...</td></tr>`;
+      const res = await fetch(`/api/scan?mode=${mode}`);
+      const s = await res.json();
+      latestScan = s;
+      renderScan(s);
+    }
+
+    document.getElementById("subTabPending").addEventListener("click", () => {
+      scanView = "pending";
+      if (latestScan) renderScan(latestScan);
+    });
+    document.getElementById("subTabRecovered").addEventListener("click", () => {
+      scanView = "recovered";
+      if (latestScan) renderScan(latestScan);
+    });
+
+    document.getElementById("btnExportTHS").addEventListener("click", () => {
+      if (!latestScan) return showToast("数据尚未加载完成");
+      const pendingList = latestScan.pending_hits || [];
+      const recoveredList = latestScan.hits || [];
+      const usePending = scanView === "pending" && (latestScan.mode === "all" || pendingList.length > 0);
+      const list = usePending ? pendingList : recoveredList;
+      if (!list.length) return showToast("当前列表暂无可导出的股票");
+      const codes = list.map(x => String(x.code || "").trim()).filter(Boolean);
+      const blob = new Blob([codes.join("\r\n") + "\r\n"], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const dt = (latestMarket && latestMarket.trade_date) ? latestMarket.trade_date : new Date().toISOString().slice(0, 10);
+      const prefix = usePending ? "待收复预警_同花顺导入" : "今日已收复_同花顺导入";
+      a.href = url;
+      a.download = `${prefix}_${dt}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${codes.length} 只代码，可在同花顺自选股直接导入！`);
+    });
+
+    document.querySelectorAll(".tab[data-mode]").forEach(btn => {
+      btn.addEventListener("click", () => switchScanMode(btn.dataset.mode));
+    });
+
+    document.getElementById("btnCustomScan").addEventListener("click", async () => {
+      const txt = document.getElementById("customInput").value.trim();
+      if (!txt) return showToast("请先输入至少一个 6 位股票或 ETF 代码");
+      document.getElementById("scanBody").innerHTML = `<tr><td colspan="5" class="empty">正在扫描自定义代码...</td></tr>`;
+      const res = await fetch("/api/scan/custom", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ codes_text: txt })
+      });
+      renderScan(await res.json());
+    });
+
+    document.getElementById("btnToggleWeak").addEventListener("click", () => {
+      weakExpanded = !weakExpanded;
+      document.getElementById("etfWeakWrap").style.display = weakExpanded ? "block" : "none";
+      const btn = document.getElementById("btnToggleWeak");
+      btn.textContent = weakExpanded
+        ? btn.textContent.replace("展开", "收起")
+        : btn.textContent.replace("收起", "展开");
+    });
+
+    document.getElementById("btnRefresh").addEventListener("click", () => {
+      if (activeMainView === "wyckoff") {
+        window.WyckoffApp.load(true);
+        showToast("正在强制刷新威科夫实时行情...");
+      } else {
+        loadDashboard(true);
+      }
+    });
+
+    let activeMainView = "bajie";
+    function switchMainView(view) {
+      activeMainView = view;
+      document.getElementById("viewBajie").style.display = view === "bajie" ? "block" : "none";
+      document.getElementById("viewWyckoff").style.display = view === "wyckoff" ? "block" : "none";
+      document.getElementById("navBajie").classList.toggle("active", view === "bajie");
+      document.getElementById("navWyckoff").classList.toggle("active", view === "wyckoff");
+      if (view === "wyckoff" && !window.WyckoffApp.isLoaded()) {
+        window.WyckoffApp.load(false);
+      }
+    }
+    document.getElementById("navBajie").addEventListener("click", () => switchMainView("bajie"));
+    document.getElementById("navWyckoff").addEventListener("click", () => switchMainView("wyckoff"));
+
+    document.getElementById("btnCopyBrief").addEventListener("click", async () => {
+      if (!lastSkillBrief) return showToast("数据尚未加载完成");
+      try {
+        await navigator.clipboard.writeText(lastSkillBrief);
+        showToast("已复制当日盘面摘要，可直接贴给 bajie-jiandan Skill！");
+      } catch {
+        showToast("复制失败，请检查浏览器剪贴板权限");
+      }
+    });
+
+    window.WyckoffApp.init();
+    loadDashboard(false);
+    // 后台静默预热威科夫红绿灯与临战数量角标
+    setTimeout(() => { if (!window.WyckoffApp.isLoaded()) window.WyckoffApp.load(false); }, 1200);
+  </script>
+</body>
+</html>

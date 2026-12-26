@@ -1,0 +1,751 @@
+/* ============================================================================
+ * 威科夫·箱体突破前端交互模块 (v2.0)
+ * 修复全部原版 Bug 并增强实战体验：
+ * 1. 拖动金色触发线实时重算：触发价、距触发%、买点①价格、区间进度条与按钮状态
+ * 2. localStorage 本地防丢持久化 + 可视化「定版清单」弹窗（预览/单删/复制/同步服务端）
+ * 3. 右侧独立价格轴，触发/下沿文字绝不压住 K 线柱
+ * 4. 点击单张卡片「🔍 放大」弹出 90 日高清 K 线大图 + 精确微调触发价/下沿
+ * 5. 一级临战池 + 相对强弱 RS + 防量化质量标记 + 导出同花顺(.txt)
+ * ============================================================================ */
+
+(function () {
+  const STORAGE_KEY = "wyckoff_box_overrides_v2";
+  let wkData = null;
+  let wkLoaded = false;
+  let wkPollTimer = null;
+  let wkFilter = "focus"; // focus | all | buy | spring | near_lo | need_check
+  let wkSort = "dist";    // dist | rs | vol | pos
+  let wkSearch = "";
+  let wkOverrides = loadLocalOverrides();
+  let wkPageLimit = 36;   // 分页渲染防卡顿，支持一键展开全部
+  let modalStockCode = null;
+
+  function loadLocalOverrides() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveLocalOverrides() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(wkOverrides));
+    } catch {}
+  }
+
+  function getEffectiveItem(raw) {
+    const ov = wkOverrides[raw.code];
+    if (!ov) return raw;
+    const trigger = ov.trigger ? Number(ov.trigger) : raw.trigger;
+    const box_lo = ov.box_lo ? Number(ov.box_lo) : raw.box_lo;
+    const close = raw.close;
+    const to_trigger_pct = close > 0 && trigger > 0
+      ? Number(((trigger - close) / close * 100).toFixed(2))
+      : raw.to_trigger_pct;
+    const to_box_lo_pct = box_lo > 0 && close > 0
+      ? Number(((close - box_lo) / box_lo * 100).toFixed(2))
+      : raw.to_box_lo_pct;
+    const verified = ov.verified !== undefined ? ov.verified : raw.verified;
+    const need_check = verified ? false : raw.need_check;
+    return {
+      ...raw,
+      trigger,
+      box_lo,
+      to_trigger_pct,
+      to_box_lo_pct,
+      verified,
+      need_check,
+      _edited: Boolean(ov.edited),
+      _confirmed: Boolean(ov.verified),
+    };
+  }
+
+  function toast(msg) {
+    if (typeof window.showToast === "function") window.showToast(msg);
+  }
+
+  function updateFinalBtnCount() {
+    const cnt = Object.keys(wkOverrides).length;
+    const el = document.getElementById("wkFinalCnt");
+    if (el) el.textContent = cnt;
+  }
+
+  function renderTrafficLight(m, sync) {
+    const box = document.getElementById("wkTrafficBox");
+    if (!box || !m) return;
+    const lightCls = m.light === "绿灯" ? "wk-light-green" : m.light === "黄灯" ? "wk-light-yellow" : "wk-light-red";
+    const lightDot = m.light === "绿灯" ? "🟢" : m.light === "黄灯" ? "🟡" : "🔴";
+    const coolBadge = m.cooldown
+      ? `<span class="wk-pill-danger">⛔ 暴跌敏感期：禁开新仓</span>`
+      : `<span class="wk-pill-ok">✅ 非暴跌敏感期</span>`;
+    const fmtIdx = (idx) => {
+      if (!idx) return "";
+      const cls = idx.chg >= 0 ? "up" : "down";
+      const s = (idx.chg >= 0 ? "+" : "") + Number(idx.chg).toFixed(2) + "%";
+      return `<span class="wk-idx-item"><b>${idx.name}</b> <span class="mono">${Number(idx.close).toFixed(2)}</span> <span class="mono ${cls}">${s}</span> <span class="wk-idx-ma">MA20:${idx.ma20}</span></span>`;
+    };
+    const syncTxt = sync && sync.status === "running"
+      ? `⏳ K线同步中 ${sync.done}/${sync.total}`
+      : `✅ 实时行情已同步 (${wkData.as_of})`;
+
+    box.className = `wk-traffic ${lightCls}`;
+    box.innerHTML = `
+      <div class="wk-traffic-main">
+        <span class="wk-light-title">${lightDot} 大盘${m.light}</span>
+        <span class="wk-pill-cap">仓位上限 ${m.cap}（最多 ${m.max_stocks} 只）</span>
+        ${coolBadge}
+        <span class="wk-sync-tag">${syncTxt}</span>
+      </div>
+      <div class="wk-traffic-indices">
+        ${fmtIdx(m.gz2000)}
+        ${fmtIdx(m.sh)}
+      </div>
+    `;
+  }
+
+  function getFilteredList() {
+    if (!wkData || !wkData.candidates) return [];
+    let list = wkData.candidates.map(getEffectiveItem);
+
+    if (wkSearch) {
+      const q = wkSearch.toLowerCase();
+      list = list.filter(x => x.name.toLowerCase().includes(q) || x.code.includes(q));
+    }
+
+    if (wkFilter === "focus") {
+      list = list.filter(x => x.is_focus || x._edited);
+    } else if (wkFilter === "buy") {
+      list = list.filter(x => x.status.includes("买点"));
+    } else if (wkFilter === "spring") {
+      list = list.filter(x => x.status === "观察-破位");
+    } else if (wkFilter === "near_lo") {
+      list = list.filter(x => x.to_box_lo_pct >= -1 && x.to_box_lo_pct <= 5.5);
+    } else if (wkFilter === "need_check") {
+      list = list.filter(x => x.need_check);
+    }
+
+    if (wkSort === "dist") {
+      list.sort((a, b) => Math.abs(a.to_trigger_pct) - Math.abs(b.to_trigger_pct));
+    } else if (wkSort === "rs") {
+      list.sort((a, b) => b.rs_20d - a.rs_20d);
+    } else if (wkSort === "vol") {
+      list.sort((a, b) => b.v_ratio - a.v_ratio);
+    } else if (wkSort === "pos") {
+      list.sort((a, b) => a.pos - b.pos);
+    }
+    return list;
+  }
+
+  function updateFilterCounts() {
+    if (!wkData || !wkData.candidates) return;
+    const all = wkData.candidates.map(getEffectiveItem);
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setTxt("wkCntAll", all.length);
+    setTxt("wkCntFocus", all.filter(x => x.is_focus || x._edited).length);
+    setTxt("wkCntBuy", all.filter(x => x.status.includes("买点")).length);
+    setTxt("wkCntSpring", all.filter(x => x.status === "观察-破位").length);
+    setTxt("wkCntNearLo", all.filter(x => x.to_box_lo_pct >= -1 && x.to_box_lo_pct <= 5.5).length);
+    setTxt("wkCntNeed", all.filter(x => x.need_check).length);
+    const navBadge = document.getElementById("navWkFocusCnt");
+    if (navBadge) navBadge.textContent = all.filter(x => x.is_focus).length;
+  }
+
+  /* ---- K线 Canvas 绘制（右侧独立坐标轴，文字绝不压K线，支持拖拽触发线） ---- */
+  function drawKlineCanvas(canvas, item, opts = {}) {
+    const k = item.k || {};
+    const cArr = k.c || [], oArr = k.o || [], hArr = k.h || [], lArr = k.l || [], vArr = k.v || [], dArr = k.d || [];
+    const maxBars = opts.maxBars || 60;
+    const start = Math.max(0, cArr.length - maxBars);
+    const n = cArr.length - start;
+    if (n < 2) return null;
+
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = canvas.clientWidth || (opts.large ? 760 : 320);
+    const cssH = opts.large ? 360 : 158;
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    canvas.style.height = cssH + "px";
+
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const padL = 8, padR = 54, padT = 12, padB = opts.large ? 22 : 6;
+    const plotW = cssW - padL - padR;
+    const volH = opts.large ? 64 : 28;
+    const priceH = cssH - padT - padB - volH - 6;
+
+    let minP = Math.min(...lArr.slice(start), item.box_lo || Infinity);
+    let maxP = Math.max(...hArr.slice(start), item.trigger || -Infinity);
+    const padP = (maxP - minP) * 0.08 || 0.5;
+    minP = Math.max(0.01, minP - padP);
+    maxP = maxP + padP;
+
+    const yOf = (p) => padT + (maxP - p) / (maxP - minP) * priceH;
+    const pOf = (y) => maxP - ((y - padT) / priceH) * (maxP - minP);
+
+    // 淡背景网格
+    ctx.strokeStyle = "rgba(139,152,176,0.10)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 3; i++) {
+      const gy = padT + (priceH / 3) * i;
+      ctx.beginPath();
+      ctx.moveTo(padL, gy);
+      ctx.lineTo(padL + plotW, gy);
+      ctx.stroke();
+    }
+
+    // 箱体阴影区
+    if (item.trigger > 0 && item.box_lo > 0 && item.trigger > item.box_lo) {
+      const yTop = Math.max(padT, Math.min(padT + priceH, yOf(item.trigger)));
+      const yBot = Math.max(padT, Math.min(padT + priceH, yOf(item.box_lo)));
+      ctx.fillStyle = "rgba(245, 185, 66, 0.06)";
+      ctx.fillRect(padL, yTop, plotW, Math.max(1, yBot - yTop));
+    }
+
+    // K 线柱 + 成交量柱
+    const step = plotW / n;
+    const barW = Math.max(1.5, Math.min(opts.large ? 7 : 4.2, step * 0.68));
+    const maxV = Math.max(...vArr.slice(start), 1);
+    const volBaseY = cssH - padB;
+
+    for (let i = 0; i < n; i++) {
+      const idx = start + i;
+      const o = oArr[idx], c = cArr[idx], h = hArr[idx], l = lArr[idx], v = vArr[idx];
+      const up = c >= o;
+      const col = up ? "#ef5350" : "#26a69a";
+      const cx = padL + (i + 0.5) * step;
+
+      // 影线
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, yOf(h));
+      ctx.lineTo(cx, yOf(l));
+      ctx.stroke();
+
+      // 实体
+      const yO = yOf(o), yC = yOf(c);
+      const bodyTop = Math.min(yO, yC);
+      const bodyH = Math.max(1.2, Math.abs(yC - yO));
+      ctx.fillStyle = col;
+      ctx.fillRect(cx - barW / 2, bodyTop, barW, bodyH);
+
+      // 成交量
+      const vh = Math.max(1, (v / maxV) * volH);
+      ctx.fillStyle = up ? "rgba(239,83,80,0.45)" : "rgba(38,166,154,0.45)";
+      ctx.fillRect(cx - barW / 2, volBaseY - vh, barW, vh);
+    }
+
+    // 右轴标签绘制辅助（绝不遮挡 K 线）
+    const drawHLine = (price, color, label, dashed) => {
+      if (!price || price <= 0) return;
+      const y = Math.max(padT + 4, Math.min(padT + priceH - 4, yOf(price)));
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = dashed ? 1.4 : 1;
+      if (dashed) ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+      ctx.restore();
+
+      // 右侧坐标标签框
+      ctx.fillStyle = color;
+      ctx.fillRect(padL + plotW + 2, y - 8, padR - 4, 15);
+      ctx.fillStyle = "#0b0e14";
+      ctx.font = "bold 10px Consolas, monospace";
+      ctx.textBaseline = "middle";
+      ctx.fillText(Number(price).toFixed(2), padL + plotW + 5, y);
+
+      if (opts.large && label) {
+        ctx.fillStyle = color;
+        ctx.font = "11px Microsoft YaHei, sans-serif";
+        ctx.fillText(label, padL + 4, y - 8);
+      }
+    };
+
+    drawHLine(item.box_lo, "#26a69a", "下沿", true);
+    drawHLine(item.trigger, "#f5b942", "触发(可拖)", true);
+
+    // 现价右侧灰标
+    const yNow = Math.max(padT + 4, Math.min(padT + priceH - 4, yOf(item.close)));
+    ctx.fillStyle = "#4f8cff";
+    ctx.font = "10px Consolas, monospace";
+    ctx.fillText(Number(item.close).toFixed(2), padL + plotW + 5, yNow);
+
+    // 大图底部日期刻度
+    if (opts.large && dArr.length > start) {
+      ctx.fillStyle = "#8b98b0";
+      ctx.font = "10px Consolas, monospace";
+      const ticks = [0, Math.floor(n / 3), Math.floor((n * 2) / 3), n - 1];
+      ticks.forEach(ti => {
+        const tx = padL + (ti + 0.5) * step;
+        ctx.fillText(dArr[start + ti] || "", Math.max(padL, tx - 16), cssH - 6);
+      });
+    }
+
+    return { yOf, pOf, padT, priceH, minP, maxP };
+  }
+
+  function syncCardMetrics(cardEl, rawItem) {
+    const item = getEffectiveItem(rawItem);
+    const trigEl = cardEl.querySelector("[data-f='trigger']");
+    const distEl = cardEl.querySelector("[data-f='dist']");
+    const buyEl = cardEl.querySelector("[data-f='buy1']");
+    const barFill = cardEl.querySelector("[data-f='range-fill']");
+    const btnOk = cardEl.querySelector("[data-act='confirm']");
+
+    if (trigEl) trigEl.textContent = item.trigger.toFixed(2);
+    if (distEl) {
+      const sign = item.to_trigger_pct >= 0 ? "+" : "";
+      distEl.textContent = `${sign}${item.to_trigger_pct}%`;
+      distEl.className = "mono " + (item.to_trigger_pct <= 0 ? "up" : item.to_trigger_pct <= 5 ? "wk-amber" : "");
+    }
+    if (buyEl) buyEl.textContent = `买点① 放量收上 ${item.trigger.toFixed(2)}`;
+    if (barFill && item.trigger > item.box_lo) {
+      const pct = Math.max(0, Math.min(100, (item.close - item.box_lo) / (item.trigger - item.box_lo) * 100));
+      barFill.style.width = pct.toFixed(1) + "%";
+    }
+    if (btnOk) {
+      if (item._edited) {
+        btnOk.className = "btn wk-btn-edited";
+        btnOk.textContent = `✏️ 已调上沿 ${item.trigger.toFixed(2)}（已入定版）`;
+      } else if (item._confirmed) {
+        btnOk.className = "btn wk-btn-confirmed";
+        btnOk.textContent = `✅ 已定版无误`;
+      } else {
+        btnOk.className = "btn";
+        btnOk.textContent = `✅ 箱体无误 · 加入定版`;
+      }
+    }
+  }
+
+  function bindCanvasDrag(canvas, cardEl, rawItem) {
+    let dragging = false;
+    let geom = drawKlineCanvas(canvas, getEffectiveItem(rawItem));
+
+    const getY = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return clientY - rect.top;
+    };
+
+    const onStart = (e) => {
+      if (!geom) return;
+      const cur = getEffectiveItem(rawItem);
+      const y = getY(e);
+      const trigY = geom.yOf(cur.trigger);
+      if (Math.abs(y - trigY) <= 18) {
+        dragging = true;
+        canvas.style.cursor = "ns-resize";
+        e.preventDefault();
+      }
+    };
+
+    const onMove = (e) => {
+      if (!geom) return;
+      const y = getY(e);
+      if (!dragging) {
+        const cur = getEffectiveItem(rawItem);
+        canvas.style.cursor = Math.abs(y - geom.yOf(cur.trigger)) <= 14 ? "ns-resize" : "default";
+        return;
+      }
+      e.preventDefault();
+      const clampedY = Math.max(geom.padT + 4, Math.min(geom.padT + geom.priceH - 4, y));
+      const newTrig = Number(Math.max(0.01, geom.pOf(clampedY)).toFixed(2));
+      const prev = wkOverrides[rawItem.code] || { box_lo: rawItem.box_lo };
+      wkOverrides[rawItem.code] = {
+        ...prev,
+        name: rawItem.name,
+        code: rawItem.code,
+        ts_code: rawItem.ts_code,
+        trigger: newTrig,
+        box_lo: prev.box_lo || rawItem.box_lo,
+        verified: true,
+        edited: true,
+      };
+      saveLocalOverrides();
+      updateFinalBtnCount();
+      // 实时重绘 K 线 + 同步重算卡片所有指标！
+      geom = drawKlineCanvas(canvas, getEffectiveItem(rawItem));
+      syncCardMetrics(cardEl, rawItem);
+    };
+
+    const onEnd = () => {
+      if (dragging) {
+        dragging = false;
+        canvas.style.cursor = "default";
+        updateFilterCounts();
+        toast(`${rawItem.name} 触发价已更新为 ${getEffectiveItem(rawItem).trigger.toFixed(2)}（已自动防丢保存）`);
+      }
+    };
+
+    canvas.addEventListener("mousedown", onStart);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onEnd);
+    canvas.addEventListener("touchstart", onStart, { passive: false });
+    canvas.addEventListener("touchmove", onMove, { passive: false });
+    canvas.addEventListener("touchend", onEnd);
+  }
+
+  function renderCards() {
+    const grid = document.getElementById("wkGrid");
+    const moreWrap = document.getElementById("wkMoreWrap");
+    if (!grid) return;
+
+    const list = getFilteredList();
+    updateFilterCounts();
+    updateFinalBtnCount();
+
+    if (!list.length) {
+      grid.innerHTML = `<div class="empty" style="grid-column:1/-1;">当前筛选条件下暂无候选标的。</div>`;
+      if (moreWrap) moreWrap.style.display = "none";
+      return;
+    }
+
+    const visible = list.slice(0, wkPageLimit);
+    grid.innerHTML = visible.map(item => {
+      const chgCls = item.chg >= 0 ? "up" : "down";
+      const chgStr = (item.chg >= 0 ? "+" : "") + item.chg.toFixed(2) + "%";
+      const rsCls = item.rs_20d >= 0 ? "wk-rs-up" : "wk-rs-dn";
+      const rsStr = `RS ${(item.rs_20d >= 0 ? "+" : "")}${item.rs_20d}%`;
+
+      let stCls = "tag-weak";
+      if (item.status.includes("买点①")) stCls = "tag-golden";
+      else if (item.status.includes("买点②")) stCls = "tag-bull";
+      else if (item.status === "观察-破位") stCls = "tag-warn";
+
+      const distSign = item.to_trigger_pct >= 0 ? "+" : "";
+      const distCls = item.to_trigger_pct <= 0 ? "up" : item.to_trigger_pct <= 5 ? "wk-amber" : "";
+      const barPct = item.trigger > item.box_lo
+        ? Math.max(0, Math.min(100, (item.close - item.box_lo) / (item.trigger - item.box_lo) * 100)).toFixed(1)
+        : 50;
+
+      const btnCls = item._edited ? "btn wk-btn-edited" : item._confirmed ? "btn wk-btn-confirmed" : "btn";
+      const btnTxt = item._edited
+        ? `✏️ 已调上沿 ${item.trigger.toFixed(2)}（已入定版）`
+        : item._confirmed
+        ? `✅ 已定版无误`
+        : `✅ 箱体无误 · 加入定版`;
+
+      const mvTxt = item.float_mv_yi > 0 ? `<span class="wk-mv">${Math.round(item.float_mv_yi)}亿</span>` : "";
+      const needBadge = item.need_check ? `<span class="tag tag-warn">⚠️ 待人工核</span>` : "";
+      const qualBadge = item.quality_tag ? `<span class="wk-qual">${item.quality_tag}</span>` : "";
+
+      return `
+        <div class="wk-card" data-code="${item.code}">
+          <div class="wk-card-top">
+            <div>
+              <b class="wk-name">${item.name}</b>
+              <span class="mono wk-code">${item.code}</span>
+              ${mvTxt}
+            </div>
+            <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+              <span class="wk-rs ${rsCls}" title="近20日跑赢国证2000幅度">${rsStr}</span>
+              <span class="tag ${stCls}">${item.status}</span>
+            </div>
+          </div>
+
+          <div class="wk-card-sub">
+            <span class="wk-phase">${item.phase}</span>
+            ${qualBadge}
+            ${needBadge}
+          </div>
+
+          <div class="wk-metrics">
+            <div><span class="k">现价</span><b class="mono">${item.close.toFixed(2)}</b> <span class="mono ${chgCls}">${chgStr}</span></div>
+            <div><span class="k">触发</span><b class="mono wk-amber" data-f="trigger">${item.trigger.toFixed(2)}</b> <span class="mono ${distCls}" data-f="dist">(${distSign}${item.to_trigger_pct}%)</span></div>
+            <div><span class="k">20日量比</span><b class="mono">${item.v_ratio}x</b> <span class="k">阳/阴</span><b class="mono">${item.bull_vol_ratio}</b></div>
+          </div>
+
+          <div class="wk-range-wrap">
+            <span class="mono" style="color:var(--green);font-size:11px;">下沿 ${item.box_lo.toFixed(2)}</span>
+            <div class="wk-range-bar"><div class="wk-range-fill" data-f="range-fill" style="width:${barPct}%;"></div></div>
+            <span class="mono" style="color:var(--amber);font-size:11px;" data-f="buy1">买点① 放量收上 ${item.trigger.toFixed(2)}</span>
+          </div>
+
+          <div class="wk-canvas-wrap">
+            <canvas class="wk-canvas"></canvas>
+            <button class="wk-zoom-btn" data-act="zoom" title="放大查看90日高清K线并微调上下沿">🔍 放大</button>
+          </div>
+
+          <div class="wk-card-foot">
+            <button class="${btnCls}" data-act="confirm">${btnTxt}</button>
+            <button class="btn" data-act="log">📝 日志</button>
+          </div>
+          <div class="wk-log-box" style="display:none;">${item.remark || "暂无历史记录"}</div>
+        </div>
+      `;
+    }).join("");
+
+    // 绑定每张卡的 Canvas 绘图/拖拽 & 按钮事件
+    visible.forEach(item => {
+      const rawItem = wkData.candidates.find(c => c.code === item.code) || item;
+      const cardEl = grid.querySelector(`.wk-card[data-code="${item.code}"]`);
+      if (!cardEl) return;
+      const canvas = cardEl.querySelector(".wk-canvas");
+      if (canvas) bindCanvasDrag(canvas, cardEl, rawItem);
+
+      cardEl.querySelector("[data-act='confirm']").addEventListener("click", () => {
+        const cur = getEffectiveItem(rawItem);
+        if (wkOverrides[rawItem.code] && !wkOverrides[rawItem.code].edited) {
+          delete wkOverrides[rawItem.code];
+          toast(`已从定版清单移除 ${rawItem.name}`);
+        } else {
+          wkOverrides[rawItem.code] = {
+            name: rawItem.name,
+            code: rawItem.code,
+            ts_code: rawItem.ts_code,
+            trigger: cur.trigger,
+            box_lo: cur.box_lo,
+            verified: true,
+            edited: Boolean(wkOverrides[rawItem.code]?.edited),
+          };
+          toast(`已确认 ${rawItem.name} 加入定版清单（已防丢保存）`);
+        }
+        saveLocalOverrides();
+        updateFinalBtnCount();
+        updateFilterCounts();
+        syncCardMetrics(cardEl, rawItem);
+      });
+
+      cardEl.querySelector("[data-act='log']").addEventListener("click", () => {
+        const lb = cardEl.querySelector(".wk-log-box");
+        lb.style.display = lb.style.display === "none" ? "block" : "none";
+      });
+
+      cardEl.querySelector("[data-act='zoom']").addEventListener("click", () => {
+        openZoomModal(rawItem);
+      });
+    });
+
+    if (moreWrap) {
+      if (list.length > wkPageLimit) {
+        moreWrap.style.display = "block";
+        document.getElementById("wkMoreBtn").textContent = `展开更多（当前显示 ${visible.length} / 共 ${list.length} 只）`;
+      } else {
+        moreWrap.style.display = "none";
+      }
+    }
+  }
+
+  /* ---- K线大图 + 精确调线弹窗 ---- */
+  function openZoomModal(rawItem) {
+    modalStockCode = rawItem.code;
+    const item = getEffectiveItem(rawItem);
+    const modal = document.getElementById("wkZoomModal");
+    document.getElementById("wkZoomTitle").textContent = `${item.name} (${item.code}) · ${item.status} · RS ${item.rs_20d >= 0 ? "+" : ""}${item.rs_20d}%`;
+    document.getElementById("wkZoomTrig").value = item.trigger.toFixed(2);
+    document.getElementById("wkZoomLo").value = item.box_lo.toFixed(2);
+    document.getElementById("wkZoomRemark").textContent = item.remark || "暂无日志";
+    modal.classList.add("show");
+    requestAnimationFrame(() => {
+      const c = document.getElementById("wkZoomCanvas");
+      drawKlineCanvas(c, item, { large: true, maxBars: 90 });
+    });
+  }
+
+  function applyZoomEdits() {
+    if (!modalStockCode || !wkData) return;
+    const rawItem = wkData.candidates.find(c => c.code === modalStockCode);
+    if (!rawItem) return;
+    const newTrig = Number(document.getElementById("wkZoomTrig").value);
+    const newLo = Number(document.getElementById("wkZoomLo").value);
+    if (!(newTrig > 0) || !(newLo > 0)) return toast("请输入有效的上沿与下沿价格");
+    wkOverrides[rawItem.code] = {
+      name: rawItem.name,
+      code: rawItem.code,
+      ts_code: rawItem.ts_code,
+      trigger: Number(newTrig.toFixed(2)),
+      box_lo: Number(newLo.toFixed(2)),
+      verified: true,
+      edited: true,
+    };
+    saveLocalOverrides();
+    drawKlineCanvas(document.getElementById("wkZoomCanvas"), getEffectiveItem(rawItem), { large: true, maxBars: 90 });
+    renderCards();
+    toast(`${rawItem.name} 上下沿已更新并保存！`);
+  }
+
+  /* ---- 定版清单预览 / 管理 / 复制 / 服务端同步弹窗 ---- */
+  function openFinalModal() {
+    const modal = document.getElementById("wkFinalModal");
+    const listEl = document.getElementById("wkFinalList");
+    const keys = Object.keys(wkOverrides);
+    if (!keys.length) {
+      listEl.innerHTML = `<div class="empty">暂未加入任何定版标的。在卡片上拖动金色触发线或点击「箱体无误」即可加入（自动本地防丢保存）。</div>`;
+    } else {
+      listEl.innerHTML = keys.map(code => {
+        const it = wkOverrides[code];
+        return `
+          <div class="wk-final-row">
+            <div><b>${it.name}</b> <span class="mono" style="color:var(--muted);">${it.code}</span> · 上沿 <b class="wk-amber mono">${Number(it.trigger).toFixed(2)}</b> / 下沿 <span class="down mono">${Number(it.box_lo).toFixed(2)}</span> ${it.edited ? '<span class="tag tag-warn">已调线</span>' : '<span class="tag tag-bull">已核无误</span>'}</div>
+            <button class="btn" data-del="${code}" style="padding:2px 8px;">移除</button>
+          </div>
+        `;
+      }).join("");
+      listEl.querySelectorAll("[data-del]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          delete wkOverrides[btn.dataset.del];
+          saveLocalOverrides();
+          openFinalModal();
+          renderCards();
+        });
+      });
+    }
+    modal.classList.add("show");
+  }
+
+  async function syncOverridesToServer() {
+    if (!Object.keys(wkOverrides).length) return toast("清单为空，无需同步");
+    try {
+      const r = await fetch("/api/wyckoff/overrides", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: wkOverrides }),
+      });
+      const j = await r.json();
+      if (j.ok) toast(`已同步 ${j.count} 条定版记录到服务端！`);
+    } catch {
+      toast("服务端同步失败，但本地已安全保存");
+    }
+  }
+
+  async function loadWyckoff(force = false) {
+    const grid = document.getElementById("wkGrid");
+    if (!wkLoaded && grid) {
+      grid.innerHTML = `<div class="empty" style="grid-column:1/-1;">正在加载 167 只威科夫候选股实时行情与 K 线...</div>`;
+    }
+    try {
+      const res = await fetch(`/api/wyckoff?force=${force}`);
+      wkData = await res.json();
+      wkLoaded = true;
+      renderTrafficLight(wkData.market, wkData.kline_sync);
+      renderCards();
+
+      if (wkData.kline_sync && wkData.kline_sync.status === "running") {
+        if (!wkPollTimer) {
+          wkPollTimer = setTimeout(() => {
+            wkPollTimer = null;
+            loadWyckoff(false);
+          }, 3000);
+        }
+      } else if (wkPollTimer) {
+        clearTimeout(wkPollTimer);
+        wkPollTimer = null;
+      }
+    } catch {
+      if (grid) grid.innerHTML = `<div class="empty" style="grid-column:1/-1;">威科夫数据加载失败，请点击右上角刷新重试。</div>`;
+    }
+  }
+
+  function initWyckoffUI() {
+    // 筛选按钮
+    document.querySelectorAll("[data-wk-filter]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        wkFilter = btn.dataset.wkFilter;
+        wkPageLimit = 36;
+        document.querySelectorAll("[data-wk-filter]").forEach(b => b.classList.toggle("active", b === btn));
+        renderCards();
+      });
+    });
+
+    // 排序按钮
+    document.querySelectorAll("[data-wk-sort]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        wkSort = btn.dataset.wkSort;
+        document.querySelectorAll("[data-wk-sort]").forEach(b => b.classList.toggle("active", b === btn));
+        renderCards();
+      });
+    });
+
+    // 搜索框
+    const searchEl = document.getElementById("wkSearch");
+    if (searchEl) {
+      searchEl.addEventListener("input", () => {
+        wkSearch = searchEl.value.trim();
+        wkPageLimit = 36;
+        renderCards();
+      });
+    }
+
+    // 展开更多
+    const moreBtn = document.getElementById("wkMoreBtn");
+    if (moreBtn) {
+      moreBtn.addEventListener("click", () => {
+        wkPageLimit += 60;
+        renderCards();
+      });
+    }
+
+    // 规则折叠
+    const ruleBtn = document.getElementById("wkToggleRules");
+    if (ruleBtn) {
+      ruleBtn.addEventListener("click", () => {
+        const body = document.getElementById("wkRulesBody");
+        const show = body.style.display === "none";
+        body.style.display = show ? "grid" : "none";
+        ruleBtn.textContent = show ? "收起铁律 ▲" : "展开查看威科夫箱体铁律 v2.0 ▼";
+      });
+    }
+
+    // 定版清单弹窗
+    document.getElementById("wkBtnFinal")?.addEventListener("click", openFinalModal);
+    document.getElementById("wkFinalClose")?.addEventListener("click", () => document.getElementById("wkFinalModal").classList.remove("show"));
+    document.getElementById("wkFinalCopy")?.addEventListener("click", async () => {
+      const keys = Object.keys(wkOverrides);
+      if (!keys.length) return toast("定版清单为空");
+      const lines = keys.map(c => {
+        const it = wkOverrides[c];
+        return `${it.name}(${it.ts_code || it.code}) | 上沿 ${Number(it.trigger).toFixed(2)} | 下沿 ${Number(it.box_lo).toFixed(2)} | ${it.edited ? "已调线" : "箱体无误"}`;
+      });
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        toast(`已复制 ${keys.length} 条定版清单！`);
+      } catch {
+        toast("复制失败，请检查剪贴板权限");
+      }
+    });
+    document.getElementById("wkFinalSync")?.addEventListener("click", syncOverridesToServer);
+    document.getElementById("wkFinalClear")?.addEventListener("click", () => {
+      if (!Object.keys(wkOverrides).length) return;
+      wkOverrides = {};
+      saveLocalOverrides();
+      openFinalModal();
+      renderCards();
+      toast("已清空本地定版清单");
+    });
+
+    // 导出同花顺自选股(.txt)
+    document.getElementById("wkBtnExportTHS")?.addEventListener("click", () => {
+      const list = getFilteredList();
+      if (!list.length) return toast("当前筛选列表为空");
+      const codes = list.map(x => x.code);
+      const blob = new Blob([codes.join("\r\n") + "\r\n"], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const dt = (wkData && wkData.as_of) ? wkData.as_of : new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `威科夫箱体_${wkFilter}_${dt}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast(`已导出 ${codes.length} 只代码，同花顺可直接导入！`);
+    });
+
+    // 大图弹窗控制
+    document.getElementById("wkZoomClose")?.addEventListener("click", () => document.getElementById("wkZoomModal").classList.remove("show"));
+    document.getElementById("wkZoomSave")?.addEventListener("click", applyZoomEdits);
+  }
+
+  window.WyckoffApp = {
+    init: initWyckoffUI,
+    load: loadWyckoff,
+    isLoaded: () => wkLoaded,
+  };
+})();

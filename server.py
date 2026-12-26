@@ -12,6 +12,7 @@ from typing import List, Optional
 
 from fastapi import FastAPI, Query
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from engine import (
@@ -21,20 +22,32 @@ from engine import (
     scan_abnormal_recovery,
     start_full_scan_async,
 )
+from wyckoff_engine import (
+    get_wyckoff_dashboard,
+    save_box_overrides,
+    start_wyckoff_refresh_async,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_HTML = (BASE_DIR / "static" / "index.html") if (BASE_DIR / "static" / "index.html").exists() else (BASE_DIR / "index.html")
 
-app = FastAPI(title="八姐·煎蛋极简看盘面板", version="1.1.0")
+app = FastAPI(title="八姐·煎蛋 & 威科夫双核看盘面板", version="2.0.0")
+if (BASE_DIR / "static").exists():
+    app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
 
 @app.on_event("startup")
 def _warmup_full_scan():
     start_full_scan_async(force=False)
+    start_wyckoff_refresh_async(force=False)
 
 
 class CustomScanRequest(BaseModel):
     codes_text: str
+
+
+class WyckoffOverrideRequest(BaseModel):
+    items: dict
 
 
 @app.get("/")
@@ -89,6 +102,17 @@ def api_scan_custom(req: CustomScanRequest):
     tokens = [t for t in re.split(r"[\s,，;；\n\r]+", req.codes_text.strip()) if t]
     scan = scan_abnormal_recovery(mode="custom", custom_codes=tokens, force=True)
     return JSONResponse(scan)
+
+
+@app.get("/api/wyckoff")
+def api_wyckoff(force: bool = Query(False)):
+    return JSONResponse(get_wyckoff_dashboard(force=force))
+
+
+@app.post("/api/wyckoff/overrides")
+def api_wyckoff_overrides(req: WyckoffOverrideRequest):
+    saved = save_box_overrides(req.items)
+    return JSONResponse({"ok": True, "count": len(saved)})
 
 
 if __name__ == "__main__":
