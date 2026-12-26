@@ -644,6 +644,9 @@
       wkData = await res.json();
       wkLoaded = true;
       renderTrafficLight(wkData.market, wkData.kline_sync);
+      if (typeof window.onWyckoffMarketUpdate === "function") {
+        window.onWyckoffMarketUpdate(wkData.market);
+      }
       renderCards();
 
       if (wkData.kline_sync && wkData.kline_sync.status === "running") {
