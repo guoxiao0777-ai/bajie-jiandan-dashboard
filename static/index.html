@@ -897,14 +897,16 @@
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <button class="tab active" id="subTabPending" style="font-weight:600;">🎯 明日备选·待收复预警 (<span id="pendingCnt">0</span>)</button>
             <button class="tab" id="subTabRecovered">✅ 今日已收复 (<span id="recoveredCnt">0</span>)</button>
+            <button class="tab mb-active" id="btnBajieElite" title="5道精选过滤：成交额≥1亿 + 止损≤8% + 距触发≤5% + 5日内异动 + 60日位置≤65%，只看Top 30（板块共振优先）">🔥 精选Top30</button>
             <button class="tab" id="btnBajieMainboard" title="一键过滤掉20cm创业板/科创板，只看主板10cm">🛡️ 只看主板10cm</button>
           </div>
           <button class="btn" id="btnExportTHS" title="导出纯6位代码TXT文件，同花顺/通达信/东方财富均可一键导入自选板块">⬇ 导出同花顺(.txt)</button>
         </div>
 
-        <div class="hint" id="scanSummary" style="margin-bottom:8px;">
+        <div class="hint" id="scanSummary" style="margin-bottom:6px;">
           盘后提前锁定已出“10日最大真阴量”且未破底标的，按距明日突破预警价由近到远排序，方便晚间复盘设预警
         </div>
+        <div id="scanHotIndustries" style="display:none;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;"></div>
 
         <div style="overflow-x:auto;">
           <table>
@@ -1029,12 +1031,14 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/wyckoff.js?v=6"></script>
+  <script src="/static/wyckoff.js?v=7"></script>
 
   <script>
     let currentMode = "all";
     let scanView = "pending"; // pending (明日备选) | recovered (今日已收复)
+    let bajieEliteOnly = true; // 默认开启精选 Top 30
     let bajieMainboardOnly = false;
+    let bajieIndustryFilter = ""; // 点击热点行业一键筛选
     let lastSkillBrief = "";
     let weakExpanded = false;
     let pollTimer = null;
@@ -1042,6 +1046,52 @@
     function isMainboard10cm(code) {
       const c = String(code || "").trim();
       return c.startsWith("60") || c.startsWith("00");
+    }
+
+    function isStrongSectorResonance(ind) {
+      if (!ind || !latestEtf || !latestEtf.strong || !latestEtf.strong.length) return false;
+      const strongSectors = latestEtf.strong.map(e => String(e.sector || "") + String(e.name || ""));
+      // 只要行业前2字或关键词匹配强势ETF行业，即判定为板块共振
+      const k2 = ind.slice(0, 2);
+      return strongSectors.some(s => s.includes(k2) || (ind.includes("电子") && s.includes("芯片")) || (ind.includes("器件") && s.includes("电子")) || (ind.includes("软件") && s.includes("AI")) || (ind.includes("医药") && s.includes("医疗")));
+    }
+
+    function filterScanList(rawList, isPending, ignoreIndFilter = false) {
+      let arr = (rawList || []).slice();
+      if (bajieMainboardOnly) {
+        arr = arr.filter(x => isMainboard10cm(x.code));
+      }
+      if (bajieEliteOnly) {
+        arr = arr.filter(x => {
+          const amtOk = (x.amount_yi === undefined) || Number(x.amount_yi) >= 1.0;
+          const stopOk = Number(x.stop_dist_pct || 0) <= 8.0;
+          const posOk = (x.pos60 === undefined) || Number(x.pos60) <= 65;
+          if (isPending) {
+            const distOk = Number(x.to_trigger_pct || 99) <= 5.0;
+            const daysOk = Number(x.days_since || 0) <= 5;
+            return amtOk && stopOk && posOk && distOk && daysOk;
+          } else {
+            const daysOk = Number(x.recovery_days || 0) <= 5;
+            return amtOk && stopOk && posOk && daysOk;
+          }
+        });
+        // 优先排：🔥板块共振 > MA20上方 > 距触发最近/收复最快 > 成交额大
+        arr.sort((a, b) => {
+          const resA = isStrongSectorResonance(a.industry) ? 0 : 1;
+          const resB = isStrongSectorResonance(b.industry) ? 0 : 1;
+          if (resA !== resB) return resA - resB;
+          const maA = a.above_ma20 ? 0 : 1;
+          const maB = b.above_ma20 ? 0 : 1;
+          if (maA !== maB) return maA - maB;
+          if (isPending) return Number(a.to_trigger_pct || 99) - Number(b.to_trigger_pct || 99);
+          return Number(a.recovery_days || 99) - Number(b.recovery_days || 99) || Number(b.amount_yi || 0) - Number(a.amount_yi || 0);
+        });
+        arr = arr.slice(0, 30);
+      }
+      if (!ignoreIndFilter && bajieIndustryFilter) {
+        arr = arr.filter(x => (x.industry || "") === bajieIndustryFilter);
+      }
+      return arr;
     }
 
     function showToast(msg) {
@@ -1140,10 +1190,10 @@
       const isRunning = scan.status === "running";
       const rawPending = scan.pending_hits || [];
       const rawRecovered = scan.hits || [];
-      const pendingList = bajieMainboardOnly ? rawPending.filter(x => isMainboard10cm(x.code)) : rawPending;
-      const recoveredList = bajieMainboardOnly ? rawRecovered.filter(x => isMainboard10cm(x.code)) : rawRecovered;
-      document.getElementById("pendingCnt").textContent = pendingList.length;
-      document.getElementById("recoveredCnt").textContent = recoveredList.length;
+      const pendingList = filterScanList(rawPending, true);
+      const recoveredList = filterScanList(rawRecovered, false);
+      document.getElementById("pendingCnt").textContent = bajieEliteOnly ? `${pendingList.length}/${rawPending.length}` : pendingList.length;
+      document.getElementById("recoveredCnt").textContent = bajieEliteOnly ? `${recoveredList.length}/${rawRecovered.length}` : recoveredList.length;
 
       // 非 all 模式若没有 pending_hits，自动切到已收复视图
       const usePending = scanView === "pending" && (scan.mode === "all" || pendingList.length > 0);
@@ -1170,8 +1220,29 @@
       } else {
         if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
         document.getElementById("scanSummary").textContent = usePending
-          ? `${label} 已扫描 ${scan.scanned_count} 只 · 明日备选 ${pendingList.length} 只（已出10日最大真阴量且未破底，按距次日突破预警价由近到远排序）`
-          : `${label} 已扫描 ${scan.scanned_count} 只 · 今日已收复 ${recoveredList.length} 只（10日内站上异动量高点且 EXPMA(7) 拐头）`;
+          ? `${label} 已扫描 ${scan.scanned_count} 只 · ${bajieEliteOnly ? `🔥 已精选 ${pendingList.length} 只（Top30 · 成交≥1亿 / 止损≤8% / 距触发≤5% / 5日内 / 位置≤65% / 板块共振+MA20优先；点「🔥 精选Top30」可看全部 ${rawPending.length} 只）` : `全部明日备选 ${pendingList.length} 只（按距触发价由近到远排序）`}`
+          : `${label} 已扫描 ${scan.scanned_count} 只 · ${bajieEliteOnly ? `🔥 已精选 ${recoveredList.length} 只（Top30；点「🔥 精选Top30」可看全部 ${rawRecovered.length} 只）` : `全部今日已收复 ${recoveredList.length} 只`}`;
+      }
+
+      // 渲染热点行业统计聚合条（点击一键按行业筛选）
+      const baseForInd = filterScanList(usePending ? rawPending : rawRecovered, usePending, true);
+      const indCounts = {};
+      baseForInd.forEach(x => { if (x.industry) indCounts[x.industry] = (indCounts[x.industry] || 0) + 1; });
+      const topInds = Object.entries(indCounts).sort((a, b) => b[1] - a[1]).slice(0, 8);
+      const hotBar = document.getElementById("scanHotIndustries");
+      if (hotBar) {
+        if (topInds.length > 0) {
+          hotBar.style.display = "flex";
+          hotBar.innerHTML = `<span class="hint" style="font-size:11.5px;">🔥 热点聚集：</span>` +
+            (bajieIndustryFilter ? `<button class="tab" style="padding:2px 8px;font-size:11.5px;" onclick="window.setBajieIndustry('')">全部行业 ✕</button>` : "") +
+            topInds.map(([ind, cnt]) => {
+              const res = isStrongSectorResonance(ind);
+              const act = bajieIndustryFilter === ind ? " active" : "";
+              return `<button class="tab${act}" style="padding:2px 8px;font-size:11.5px;" onclick="window.setBajieIndustry('${ind}')">${res ? "🔥" : ""}${ind}(${cnt})</button>`;
+            }).join("");
+        } else {
+          hotBar.style.display = "none";
+        }
       }
 
       document.getElementById("scanTheadRow").innerHTML = usePending
@@ -1190,12 +1261,16 @@
       if (usePending) {
         body.innerHTML = list.map(h => {
           const nearTag = h.to_trigger_pct <= 3 ? ` <span class="tag tag-golden">临门一脚</span>` : "";
+          const resTag = isStrongSectorResonance(h.industry) ? ` <span class="tag tag-golden">🔥共振</span>` : "";
+          const indTag = h.industry ? `<span class="tag tag-weak" style="margin-left:4px;font-weight:500;">${h.industry}</span>` : "";
+          const maTag = h.above_ma20 === true ? ` <span class="tag tag-bull">MA20上</span>` : "";
+          const posTag = h.pos60 !== undefined ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">位${h.pos60}%</span>` : "";
           const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
           const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
           const dayTxt = h.days_since === 0 ? "今日" : `${h.days_since}日前`;
           return `
             <tr>
-              <td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${mvTag}${nearTag}</td>
+              <td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${indTag}${mvTag}${posTag}${resTag}${maTag}${nearTag}</td>
               <td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td>
               <td class="r mono"><b>${dayTxt}</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td>
               <td class="r mono"><b class="up">${Number(h.trigger_high).toFixed(2)}</b> <span style="color:var(--muted);">(+${h.to_trigger_pct}%)</span></td>
@@ -1208,10 +1283,14 @@
 
       body.innerHTML = list.map(h => {
         const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
+        const resTag = isStrongSectorResonance(h.industry) ? ` <span class="tag tag-golden">🔥共振</span>` : "";
+        const indTag = h.industry ? `<span class="tag tag-weak" style="margin-left:4px;font-weight:500;">${h.industry}</span>` : "";
+        const maTag = h.above_ma20 === true ? ` <span class="tag tag-bull">MA20上</span>` : "";
+        const posTag = h.pos60 !== undefined ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">位${h.pos60}%</span>` : "";
         const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
         return `
           <tr>
-            <td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${mvTag}</td>
+            <td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${indTag}${mvTag}${posTag}${resTag}${maTag}</td>
             <td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td>
             <td class="r mono"><b>${h.recovery_days}日</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td>
             <td class="r mono">${Number(h.trigger_high).toFixed(2)}</td>
@@ -1374,6 +1453,17 @@
       scanView = "recovered";
       if (latestScan) renderScan(latestScan);
     });
+    window.setBajieIndustry = function (ind) {
+      bajieIndustryFilter = bajieIndustryFilter === ind ? "" : ind;
+      if (latestScan) renderScan(latestScan);
+    };
+
+    document.getElementById("btnBajieElite").addEventListener("click", () => {
+      bajieEliteOnly = !bajieEliteOnly;
+      document.getElementById("btnBajieElite").classList.toggle("mb-active", bajieEliteOnly);
+      if (latestScan) renderScan(latestScan);
+      showToast(bajieEliteOnly ? "已开启：🔥 精选 Top 30（高胜率+板块共振优先）" : "已展开全部命中标的");
+    });
     document.getElementById("btnBajieMainboard").addEventListener("click", () => {
       bajieMainboardOnly = !bajieMainboardOnly;
       document.getElementById("btnBajieMainboard").classList.toggle("mb-active", bajieMainboardOnly);
@@ -1507,10 +1597,8 @@
 
     document.getElementById("btnExportTHS").addEventListener("click", () => {
       if (!latestScan) return showToast("数据尚未加载完成");
-      const rawPending = latestScan.pending_hits || [];
-      const rawRecovered = latestScan.hits || [];
-      const pendingList = bajieMainboardOnly ? rawPending.filter(x => isMainboard10cm(x.code)) : rawPending;
-      const recoveredList = bajieMainboardOnly ? rawRecovered.filter(x => isMainboard10cm(x.code)) : rawRecovered;
+      const pendingList = filterScanList(latestScan.pending_hits || [], true);
+      const recoveredList = filterScanList(latestScan.hits || [], false);
       const usePending = scanView === "pending" && (latestScan.mode === "all" || pendingList.length > 0);
       const list = usePending ? pendingList : recoveredList;
       if (!list.length) return showToast("当前列表暂无可导出的股票");

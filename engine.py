@@ -34,6 +34,17 @@ CACHE_TTL_SEC = 180
 _KLINE_SEM = threading.Semaphore(8)
 _KLINE_CACHE_DIR = Path(__file__).resolve().parent / ".cache_kline"
 _KLINE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+_INDUSTRY_FILE = Path(__file__).resolve().parent / "stock_industry.json"
+_INDUSTRY_MAP: Dict[str, str] = {}
+if _INDUSTRY_FILE.exists():
+    try:
+        _INDUSTRY_MAP = json.loads(_INDUSTRY_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        _INDUSTRY_MAP = {}
+
+
+def get_stock_industry(code: str) -> str:
+    return _INDUSTRY_MAP.get(str(code).split(".")[0].strip(), "")
 
 
 def _cache_get(key: str) -> Optional[Any]:
@@ -420,6 +431,13 @@ def analyze_kline_metrics(
             ab_low = float(bar["low"])
             ab_date = str(bar["date"])
 
+            # 补充 MA20 与 60日相对位置（贴合高胜率精选过滤）
+            ma20_val = float(df["close"].tail(20).mean()) if n >= 20 else curr_close
+            above_ma20 = bool(curr_close >= ma20_val)
+            w60 = df.tail(60)
+            hi60, lo60 = float(w60["high"].max()), float(w60["low"].min())
+            pos60 = int(round((curr_close - lo60) / (hi60 - lo60) * 100)) if hi60 > lo60 else 50
+
             after_slice = df.iloc[int(max_vol_pos) + 1 :]
             never_broke_low = bool((after_slice["close"] >= ab_low * 0.995).all())
 
@@ -444,6 +462,8 @@ def analyze_kline_metrics(
                     "stop_dist_pct": stop_dist_pct,
                     "ab_date": ab_date,
                     "close_recovered": curr_close >= ab_high,
+                    "above_ma20": above_ma20,
+                    "pos60": pos60,
                 }
 
         # B) 盘后明日备选（含今日 0~9 个交易日前刚出 10 日最大真阴量、未破低点、尚未收复最高价）
@@ -480,6 +500,11 @@ def analyze_kline_metrics(
                     to_trigger_pct = round((p_high - curr_close) / curr_close * 100.0, 2)
                     stop_dist_pct = round((curr_close - p_low) / curr_close * 100.0, 2)
                     if 0.05 <= to_trigger_pct <= 15.0:
+                        ma20_val = float(df["close"].tail(20).mean()) if n >= 20 else curr_close
+                        above_ma20 = bool(curr_close >= ma20_val)
+                        w60 = df.tail(60)
+                        hi60, lo60 = float(w60["high"].max()), float(w60["low"].min())
+                        pos60 = int(round((curr_close - lo60) / (hi60 - lo60) * 100)) if hi60 > lo60 else 50
                         pending_hit = {
                             "price": round(curr_close, 3),
                             "days_since": p_days_ago,
@@ -488,6 +513,8 @@ def analyze_kline_metrics(
                             "stop_low": round(p_low, 3),
                             "stop_dist_pct": stop_dist_pct,
                             "ab_date": p_date,
+                            "above_ma20": above_ma20,
+                            "pos60": pos60,
                         }
 
     return {
@@ -668,6 +695,7 @@ def _run_full_a_scan_worker() -> None:
                 "symbol": sym,
                 "code": q["code"],
                 "name": q["name"],
+                "industry": get_stock_industry(q["code"]),
                 "chg_pct": round(q["chg_pct"], 2),
                 "amount_yi": q["amount_yi"],
                 "float_mv_yi": q.get("float_mv_yi", 0.0),
@@ -859,6 +887,7 @@ def scan_abnormal_recovery(
             "symbol": sym,
             "code": q["code"],
             "name": q["name"],
+            "industry": get_stock_industry(q["code"]),
             "chg_pct": round(q["chg_pct"], 2),
             "amount_yi": q["amount_yi"],
             "float_mv_yi": q.get("float_mv_yi", 0.0),

@@ -502,6 +502,7 @@
         : `✅ 箱体无误 · 加入定版`;
 
       const mvTxt = item.float_mv_yi > 0 ? `<span class="wk-mv">${Math.round(item.float_mv_yi)}亿</span>` : "";
+      const indTxt = item.industry ? `<span class="tag tag-weak" style="margin-left:4px;font-weight:500;">${item.industry}</span>` : "";
       const newBadge = item.is_new ? `<span class="tag tag-golden">🆕 新入池</span>` : "";
       const needBadge = item.need_check ? `<span class="tag tag-warn">⚠️ 待人工核</span>` : "";
       const qualBadge = item.quality_tag ? `<span class="wk-qual">${item.quality_tag}</span>` : "";
@@ -512,6 +513,7 @@
             <div>
               <b class="wk-name">${item.name}</b>
               <span class="mono wk-code">${item.code}</span>
+              ${indTxt}
               ${mvTxt}
               ${newBadge}
             </div>
