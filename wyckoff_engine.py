@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
-from engine import _get_all_a_symbols, fetch_tx_kline, fetch_tx_quotes, get_stock_industry, normalize_symbol
+from engine import _get_all_a_symbols, fetch_tx_kline, fetch_tx_quotes, get_stock_concepts, get_stock_industry, normalize_symbol
 from universe import BROKER_CODES
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -376,6 +376,7 @@ def _evaluate_candidate(
         "symbol": base_item["symbol"],
         "name": base_item["name"],
         "industry": get_stock_industry(base_item["code"]),
+        "concepts": get_stock_concepts(base_item["code"]),
         "box_lo": round(box_lo, 2),
         "trigger": round(trigger, 2),
         "close": round(close, 2),

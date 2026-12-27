@@ -262,6 +262,26 @@
     .tag-bull { background: rgba(79,140,255,0.16); color: #8ab4ff; }
     .tag-weak { background: #1e2536; color: var(--muted); }
     .tag-warn { background: var(--amber-bg); color: var(--amber); }
+    .tag-concept {
+      background: rgba(168, 85, 247, 0.16);
+      color: #d8b4fe;
+      border: 1px solid rgba(168, 85, 247, 0.35);
+      font-weight: 500;
+    }
+    .code-badge {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      padding: 0px 6px;
+      border-radius: 4px;
+      letter-spacing: 0.6px;
+      margin-left: 5px;
+      vertical-align: middle;
+    }
 
     /* Tabs */
     .tabs {
@@ -965,7 +985,7 @@
 
           <div class="wk-bar-row">
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <input type="text" id="wkSearch" class="wk-search" placeholder="🔍 搜名称 / 6位代码" />
+              <input type="text" id="wkSearch" class="wk-search" placeholder="🔍 搜名称 / 代码 / 行业 / 题材" style="width:225px;" />
               <button class="tab" id="wkBtnMainboard" title="过滤掉20cm创业板/科创板，只看主板10cm(60/00)">🛡️ 只看主板10cm</button>
               <button class="tab active" data-wk-filter="focus" style="font-weight:600;">🔥 一级临战 (<span id="wkCntFocus">0</span>)</button>
               <button class="tab" data-wk-filter="all">全部 (<span id="wkCntAll">0</span>)</button>
@@ -1031,7 +1051,7 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/wyckoff.js?v=7"></script>
+  <script src="/static/wyckoff.js?v=8"></script>
 
   <script>
     let currentMode = "all";
@@ -1158,7 +1178,7 @@
         const tagTxt = x.state === "golden_cross" ? "🔥 刚金叉" : x.state_label;
         return `
           <tr>
-            <td><b>${x.name}</b> <span class="mono" style="color:var(--muted);">${x.code}</span></td>
+            <td><b>${x.name}</b><span class="code-badge">${x.code}</span></td>
             <td style="color:var(--muted);">${x.sector}</td>
             <td class="r mono">${Number(x.price).toFixed(3)}</td>
             <td class="r mono">${fmtPct(x.chg_pct)}</td>
@@ -1263,6 +1283,7 @@
           const nearTag = h.to_trigger_pct <= 3 ? ` <span class="tag tag-golden">临门一脚</span>` : "";
           const resTag = isStrongSectorResonance(h.industry) ? ` <span class="tag tag-golden">🔥共振</span>` : "";
           const indTag = h.industry ? `<span class="tag tag-weak" style="margin-left:4px;font-weight:500;">${h.industry}</span>` : "";
+          const conceptTags = (h.concepts || []).slice(0, 2).map(c => `<span class="tag tag-concept" style="margin-left:4px;">${c}</span>`).join("");
           const maTag = h.above_ma20 === true ? ` <span class="tag tag-bull">MA20上</span>` : "";
           const posTag = h.pos60 !== undefined ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">位${h.pos60}%</span>` : "";
           const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
@@ -1270,7 +1291,10 @@
           const dayTxt = h.days_since === 0 ? "今日" : `${h.days_since}日前`;
           return `
             <tr>
-              <td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${indTag}${mvTag}${posTag}${resTag}${maTag}${nearTag}</td>
+              <td style="white-space:normal;line-height:1.7;">
+                <div><b style="font-size:13.5px;">${h.name}</b><span class="code-badge">${h.code}</span>${mvTag}${posTag}</div>
+                <div style="margin-top:2px;">${indTag}${conceptTags}${resTag}${maTag}${nearTag}</div>
+              </td>
               <td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td>
               <td class="r mono"><b>${dayTxt}</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td>
               <td class="r mono"><b class="up">${Number(h.trigger_high).toFixed(2)}</b> <span style="color:var(--muted);">(+${h.to_trigger_pct}%)</span></td>
@@ -1285,12 +1309,16 @@
         const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
         const resTag = isStrongSectorResonance(h.industry) ? ` <span class="tag tag-golden">🔥共振</span>` : "";
         const indTag = h.industry ? `<span class="tag tag-weak" style="margin-left:4px;font-weight:500;">${h.industry}</span>` : "";
+        const conceptTags = (h.concepts || []).slice(0, 2).map(c => `<span class="tag tag-concept" style="margin-left:4px;">${c}</span>`).join("");
         const maTag = h.above_ma20 === true ? ` <span class="tag tag-bull">MA20上</span>` : "";
         const posTag = h.pos60 !== undefined ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">位${h.pos60}%</span>` : "";
         const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
         return `
           <tr>
-            <td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span>${indTag}${mvTag}${posTag}${resTag}${maTag}</td>
+            <td style="white-space:normal;line-height:1.7;">
+              <div><b style="font-size:13.5px;">${h.name}</b><span class="code-badge">${h.code}</span>${mvTag}${posTag}</div>
+              <div style="margin-top:2px;">${indTag}${conceptTags}${resTag}${maTag}</div>
+            </td>
             <td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td>
             <td class="r mono"><b>${h.recovery_days}日</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td>
             <td class="r mono">${Number(h.trigger_high).toFixed(2)}</td>
@@ -1529,7 +1557,7 @@
         const aCls = h.alert_level === "danger" ? "h-alert-danger" : h.alert_level === "good" ? "h-alert-good" : h.alert_level === "ok" ? "h-alert-ok" : "hint";
         return `
           <tr>
-            <td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span></td>
+            <td><b>${h.name}</b><span class="code-badge">${h.code}</span></td>
             <td class="r mono">${h.price.toFixed(2)} ${fmtPct(h.chg_pct)}</td>
             <td class="r mono">${h.buy_price.toFixed(2)}</td>
             <td class="r mono ${pnlCls}"><b>${pnlStr}</b></td>

@@ -42,9 +42,21 @@ if _INDUSTRY_FILE.exists():
     except Exception:
         _INDUSTRY_MAP = {}
 
+_CONCEPT_FILE = Path(__file__).resolve().parent / "stock_concepts.json"
+_CONCEPT_MAP: Dict[str, List[str]] = {}
+if _CONCEPT_FILE.exists():
+    try:
+        _CONCEPT_MAP = json.loads(_CONCEPT_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        _CONCEPT_MAP = {}
+
 
 def get_stock_industry(code: str) -> str:
     return _INDUSTRY_MAP.get(str(code).split(".")[0].strip(), "")
+
+
+def get_stock_concepts(code: str) -> List[str]:
+    return _CONCEPT_MAP.get(str(code).split(".")[0].strip(), [])
 
 
 def _cache_get(key: str) -> Optional[Any]:
@@ -696,6 +708,7 @@ def _run_full_a_scan_worker() -> None:
                 "code": q["code"],
                 "name": q["name"],
                 "industry": get_stock_industry(q["code"]),
+                "concepts": get_stock_concepts(q["code"]),
                 "chg_pct": round(q["chg_pct"], 2),
                 "amount_yi": q["amount_yi"],
                 "float_mv_yi": q.get("float_mv_yi", 0.0),
@@ -888,6 +901,7 @@ def scan_abnormal_recovery(
             "code": q["code"],
             "name": q["name"],
             "industry": get_stock_industry(q["code"]),
+            "concepts": get_stock_concepts(q["code"]),
             "chg_pct": round(q["chg_pct"], 2),
             "amount_yi": q["amount_yi"],
             "float_mv_yi": q.get("float_mv_yi", 0.0),
