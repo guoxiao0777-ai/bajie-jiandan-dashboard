@@ -451,6 +451,7 @@
         : `✅ 箱体无误 · 加入定版`;
 
       const mvTxt = item.float_mv_yi > 0 ? `<span class="wk-mv">${Math.round(item.float_mv_yi)}亿</span>` : "";
+      const newBadge = item.is_new ? `<span class="tag tag-golden">🆕 新入池</span>` : "";
       const needBadge = item.need_check ? `<span class="tag tag-warn">⚠️ 待人工核</span>` : "";
       const qualBadge = item.quality_tag ? `<span class="wk-qual">${item.quality_tag}</span>` : "";
 
@@ -461,6 +462,7 @@
               <b class="wk-name">${item.name}</b>
               <span class="mono wk-code">${item.code}</span>
               ${mvTxt}
+              ${newBadge}
             </div>
             <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
               <span class="wk-rs ${rsCls}" title="近20日跑赢国证2000幅度">${rsStr}</span>
@@ -647,6 +649,18 @@
       if (typeof window.onWyckoffMarketUpdate === "function") {
         window.onWyckoffMarketUpdate(wkData.market);
       }
+      // 更新今日自动淘汰记录
+      const elimList = wkData.eliminated || [];
+      const elimBtn = document.getElementById("wkBtnElim");
+      const elimCnt = document.getElementById("wkElimCnt");
+      const elimBox = document.getElementById("wkElimBox");
+      if (elimBtn && elimCnt && elimBox) {
+        elimCnt.textContent = elimList.length;
+        elimBtn.style.display = elimList.length > 0 ? "inline-block" : "none";
+        elimBox.innerHTML = elimList.length
+          ? `<b>今日自动淘汰（共 ${elimList.length} 只）：</b><br>` + elimList.map(e => `• ${e.name}(${e.code}) 现价 ${e.close} — ${e.reason}`).join("<br>")
+          : "";
+      }
       renderCards();
 
       if (wkData.kline_sync && wkData.kline_sync.status === "running") {
@@ -758,6 +772,11 @@
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       toast(`已导出 ${codes.length} 只代码，同花顺可直接导入！`);
+    });
+
+    document.getElementById("wkBtnElim")?.addEventListener("click", () => {
+      const box = document.getElementById("wkElimBox");
+      if (box) box.style.display = box.style.display === "none" ? "block" : "none";
     });
 
     // 大图弹窗控制

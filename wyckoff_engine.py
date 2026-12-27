@@ -423,7 +423,7 @@ def _bg_refresh_klines(force: bool = False) -> None:
         return sym, None
 
     done_cnt = 0
-    with ThreadPoolExecutor(max_workers=12) as ex:
+    with ThreadPoolExecutor(max_workers=8) as ex:
         futs = {ex.submit(_one, c["symbol"]): c["symbol"] for c in cands}
         for f in as_completed(futs):
             sym, kdict = f.result()
@@ -606,7 +606,7 @@ def _bg_full_wyckoff_scan(force: bool = False) -> None:
             df = fetch_tx_kline(s, days=100, allow_cache=not force)
             return _detect_wyckoff_box(s, q, df, bench_ret_20d)
 
-        with ThreadPoolExecutor(max_workers=12) as ex:
+        with ThreadPoolExecutor(max_workers=8) as ex:
             futs = [ex.submit(_scan_one, p) for p in eligible]
             for f in as_completed(futs):
                 scanned += 1
@@ -662,8 +662,38 @@ def get_wyckoff_full_scan() -> Dict[str, Any]:
         }
 
 
+def _check_elimination_reason(ev: Dict[str, Any], quote: Optional[Dict[str, Any]]) -> Optional[str]:
+    """每日自动优胜劣汰规则：不符合威科夫箱体标准则自动移出活跃池并记录原因"""
+    reasons: List[str] = []
+    name = ev.get("name", "")
+    mv = float(ev.get("float_mv_yi") or 0)
+    amt = float((quote or {}).get("amount_yi") or 0)
+    close = float(ev.get("close") or 0)
+    trig = float(ev.get("trigger") or 0)
+    lo = float(ev.get("box_lo") or 0)
+
+    if "ST" in name.upper() or "退" in name or "银行" in name:
+        reasons.append("ST/退市/银行")
+    if mv >= 200.0:
+        reasons.append(f"市值{mv:.0f}亿≥200亿")
+    if 0 < amt < 0.30:
+        reasons.append(f"成交额{amt:.2f}亿<3000万")
+    if ev.get("status") == "观察-破位" and (ev.get("spring_days_left") or 0) == 0:
+        reasons.append("放量破位或超3日未收回")
+    elif lo > 0 and close > 0 and close < lo * 0.94:
+        reasons.append(f"跌破下沿超6%({ev.get('to_box_lo_pct', 0):+.1f}%)")
+    if trig > 0 and close > trig * 1.15:
+        reasons.append(f"已涨飞超上沿{(close/trig-1)*100:.1f}%")
+    if float(ev.get("bull_vol_ratio") or 1.0) < 0.90:
+        reasons.append(f"阴量压阳量(阳/阴={ev.get('bull_vol_ratio')})")
+    if int(ev.get("pos") or 50) > 85 and close < trig:
+        reasons.append(f"90日高位{ev.get('pos')}%派发风险")
+
+    return "；".join(reasons) if reasons else None
+
+
 def get_wyckoff_dashboard(force: bool = False) -> Dict[str, Any]:
-    """返回完整威科夫箱体突破看板数据"""
+    """返回完整威科夫箱体突破看板数据（每日自动优胜劣汰 + 自动并入全A新发现箱体）"""
     seed = _load_seed()
     cands = seed.get("candidates", [])
     overrides = _load_overrides()
@@ -671,7 +701,7 @@ def get_wyckoff_dashboard(force: bool = False) -> Dict[str, Any]:
     # 触发后台 K 线自动刷新（首次或强制刷新时）
     start_wyckoff_refresh_async(force=force)
 
-    # 实时拉取大盘红绿灯 + 167 只个股实时快照（约 0.3 秒）
+    # 实时拉取大盘红绿灯 + 精选池实时快照（约 0.3 秒）
     market = _compute_traffic_light()
     symbols = [c["symbol"] for c in cands]
     quotes = fetch_tx_quotes(symbols) if symbols else {}
@@ -684,12 +714,42 @@ def get_wyckoff_dashboard(force: bool = False) -> Dict[str, Any]:
         k_total = len(cands)
         updated_at = _STATE["updated_at"]
 
+    with _FULL_WK_LOCK:
+        new_discovered = list(_FULL_WK_STATE["hits"])
+
     results = []
+    eliminated = []
+    seen_codes = set()
+
     for c in cands:
         sym = c["symbol"]
+        q = quotes.get(sym)
         ov = overrides.get(c["code"])
-        item = _evaluate_candidate(c, quotes.get(sym), k_map.get(sym), ov, bench_ret_20d)
-        results.append(item)
+        item = _evaluate_candidate(c, q, k_map.get(sym), ov, bench_ret_20d)
+        item["is_new"] = False
+        # 若已有完整K线且未人工强行定版覆盖，执行自动优胜劣汰
+        elim_reason = _check_elimination_reason(item, q) if (sym in k_map) else None
+        if elim_reason and not ov:
+            eliminated.append({
+                "code": item["code"],
+                "name": item["name"],
+                "close": item["close"],
+                "trigger": item["trigger"],
+                "reason": elim_reason,
+            })
+        else:
+            seen_codes.add(item["code"])
+            results.append(item)
+
+    # 将全A每日扫描新发现的优质箱体自动并入动态活跃池（标注 is_new=True）
+    new_added_cnt = 0
+    for nh in new_discovered:
+        if nh["code"] not in seen_codes:
+            nh_copy = dict(nh)
+            nh_copy["is_new"] = True
+            results.append(nh_copy)
+            seen_codes.add(nh["code"])
+            new_added_cnt += 1
 
     # 默认按距触发价由近到远排序（已突破且贴近的靠前）
     results.sort(key=lambda x: abs(x["to_trigger_pct"]))
@@ -716,6 +776,9 @@ def get_wyckoff_dashboard(force: bool = False) -> Dict[str, Any]:
             "buy2": buy2_cnt,
             "spring": spring_cnt,
             "need_check": need_check_cnt,
+            "eliminated": len(eliminated),
+            "new_added": new_added_cnt,
         },
+        "eliminated": eliminated,
         "candidates": results,
     }

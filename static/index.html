@@ -860,10 +860,11 @@
         <div class="wk-toolbar">
           <div class="wk-bar-row" style="border-bottom:1px solid var(--border);padding-bottom:10px;">
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button class="tab active" id="wkPoolCurated" style="font-weight:700;padding:6px 12px;">📌 我的精选池 (<span id="wkPoolCuratedCnt">167</span>)</button>
+              <button class="tab active" id="wkPoolCurated" style="font-weight:700;padding:6px 12px;">📌 动态活跃池 (<span id="wkPoolCuratedCnt">136</span>)</button>
               <button class="tab" id="wkPoolDiscovered" style="font-weight:700;padding:6px 12px;">🔎 全A新发现箱体 (<span id="wkPoolDiscCnt">0</span>)</button>
               <button class="btn primary" id="wkBtnRescanAll">🔄 立即重扫全A箱体</button>
-              <span class="hint" id="wkScanProgressTxt">每日交易日 15:15 / 17:05 自动收盘更新</span>
+              <button class="btn" id="wkBtnElim" style="display:none;">🗑️ 自动淘汰 (<span id="wkElimCnt">0</span>)</button>
+              <span class="hint" id="wkScanProgressTxt">每日交易日 15:15 / 17:05 自动优胜劣汰更新</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button class="btn primary" id="wkBtnFinal">📌 定版清单 (<span id="wkFinalCnt">0</span>)</button>
@@ -894,6 +895,7 @@
           </div>
         </div>
 
+        <div id="wkElimBox" class="wk-log-box" style="display:none;margin-bottom:12px;"></div>
         <div id="wkGrid" class="wk-grid"></div>
         <div id="wkMoreWrap" style="display:none;margin-top:12px;">
           <button class="collapse-btn" id="wkMoreBtn">展开更多</button>
@@ -936,7 +938,7 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/wyckoff.js?v=4"></script>
+  <script src="/static/wyckoff.js?v=5"></script>
 
   <script>
     let currentMode = "all";

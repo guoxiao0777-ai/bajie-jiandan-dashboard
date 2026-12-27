@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import random
 import threading
 import time
 import urllib.request
@@ -30,7 +31,7 @@ HEADERS = {
 
 _CACHE: Dict[str, Tuple[float, Any]] = {}
 CACHE_TTL_SEC = 180
-_KLINE_SEM = threading.Semaphore(16)
+_KLINE_SEM = threading.Semaphore(8)
 _KLINE_CACHE_DIR = Path(__file__).resolve().parent / ".cache_kline"
 _KLINE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -163,6 +164,7 @@ def fetch_tx_kline(symbol: str, days: int = 120, allow_cache: bool = True) -> Op
     url = f"https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={symbol},day,,,{days},qfq"
     df_out: Optional[pd.DataFrame] = None
     with _KLINE_SEM:
+        time.sleep(random.uniform(0.03, 0.08))
         for attempt in range(2):
             try:
                 req = urllib.request.Request(url, headers=HEADERS)
