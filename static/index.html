@@ -383,6 +383,52 @@
       font-family: var(--sans);
     }
 
+    /* 在线云端持仓盯盘条 */
+    .holdings-bar {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+    }
+    .holdings-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .holdings-form {
+      display: none;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .holdings-form.show { display: flex; }
+    .holdings-form input {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 12px;
+      font-family: var(--mono);
+      outline: none;
+    }
+    .holdings-form input:focus { border-color: var(--blue); }
+    .h-alert-danger { color: var(--red); font-weight: 700; }
+    .h-alert-good { color: var(--amber); font-weight: 700; }
+    .h-alert-ok { color: #6be0d3; }
+    .tab.mb-active {
+      background: rgba(38, 166, 154, 0.2);
+      border-color: rgba(38, 166, 154, 0.65);
+      color: #6be0d3;
+      font-weight: 700;
+    }
+
     /* 双核主视图切换器 */
     .main-nav {
       display: inline-flex;
@@ -686,6 +732,48 @@
       <div class="unified-pos-reason" id="unifiedPosReason">规则：红灯/暴跌敏感期一票否决；黄/绿灯遇缩量(&lt;1.7万亿)仓位打对折</div>
     </div>
 
+    <!-- 全局在线云端持仓盯盘条（跨设备实时计算浮盈%、距止损%、波段天数） -->
+    <div class="holdings-bar" id="holdingsBar">
+      <div class="holdings-head">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <b style="font-size:13.5px;">⭐ 在线持仓盯盘 (<span id="holdCnt">0</span> 只)</b>
+          <span class="hint" id="holdSummaryHint">空仓中 · 记入持仓后云端实时追踪浮盈、止损线与波段天数</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="btn primary" id="btnToggleHoldForm">➕ 记一笔持仓</button>
+          <button class="btn" id="btnRefreshHold">刷新持仓</button>
+        </div>
+      </div>
+
+      <div class="holdings-form" id="holdForm">
+        <input type="text" id="hCode" placeholder="6位代码(如603028)" style="width:130px;" />
+        <input type="number" id="hBuyPrice" step="0.01" placeholder="买入价" style="width:92px;" />
+        <input type="number" id="hStopPrice" step="0.01" placeholder="止损价(选填)" style="width:105px;" />
+        <input type="date" id="hBuyDate" style="width:130px;" />
+        <input type="number" id="hShares" step="100" placeholder="股数(选填)" style="width:95px;" />
+        <button class="btn primary" id="btnSaveHold">保存到云端</button>
+        <button class="btn" id="btnCancelHold">取消</button>
+      </div>
+
+      <div id="holdTableWrap" style="display:none;margin-top:10px;overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>标的 / 代码</th>
+              <th class="r">现价 / 今日</th>
+              <th class="r">买入价</th>
+              <th class="r">实时浮盈</th>
+              <th class="r">止损线 / 距损</th>
+              <th class="r">持有</th>
+              <th>纪律提醒</th>
+              <th class="r">操作</th>
+            </tr>
+          </thead>
+          <tbody id="holdTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
     <div id="viewBajie">
     <!-- 模块 1：大盘量能总开关 -->
     <section class="card">
@@ -809,6 +897,7 @@
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <button class="tab active" id="subTabPending" style="font-weight:600;">🎯 明日备选·待收复预警 (<span id="pendingCnt">0</span>)</button>
             <button class="tab" id="subTabRecovered">✅ 今日已收复 (<span id="recoveredCnt">0</span>)</button>
+            <button class="tab" id="btnBajieMainboard" title="一键过滤掉20cm创业板/科创板，只看主板10cm">🛡️ 只看主板10cm</button>
           </div>
           <button class="btn" id="btnExportTHS" title="导出纯6位代码TXT文件，同花顺/通达信/东方财富均可一键导入自选板块">⬇ 导出同花顺(.txt)</button>
         </div>
@@ -875,6 +964,7 @@
           <div class="wk-bar-row">
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
               <input type="text" id="wkSearch" class="wk-search" placeholder="🔍 搜名称 / 6位代码" />
+              <button class="tab" id="wkBtnMainboard" title="过滤掉20cm创业板/科创板，只看主板10cm(60/00)">🛡️ 只看主板10cm</button>
               <button class="tab active" data-wk-filter="focus" style="font-weight:600;">🔥 一级临战 (<span id="wkCntFocus">0</span>)</button>
               <button class="tab" data-wk-filter="all">全部 (<span id="wkCntAll">0</span>)</button>
               <button class="tab" data-wk-filter="buy">🚀 买点触发 (<span id="wkCntBuy">0</span>)</button>
@@ -911,6 +1001,7 @@
         <div class="card-title" id="wkZoomTitle">K线大图</div>
         <button class="btn" id="wkZoomClose">关闭 ✕</button>
       </div>
+      <div class="hint" id="wkZoomHud" style="margin-bottom:6px;font-family:var(--mono);font-size:12px;">💡 浅蓝线 = MA20生命线 · 移动鼠标查看任意K线十字星与量价明细</div>
       <canvas id="wkZoomCanvas" style="width:100%;display:block;background:#0e131d;border-radius:8px;margin-bottom:12px;"></canvas>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
         <label class="hint">触发价(上沿)：<input id="wkZoomTrig" type="number" step="0.01" class="wk-search" style="width:100px;" /></label>
@@ -938,14 +1029,20 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/wyckoff.js?v=5"></script>
+  <script src="/static/wyckoff.js?v=6"></script>
 
   <script>
     let currentMode = "all";
     let scanView = "pending"; // pending (明日备选) | recovered (今日已收复)
+    let bajieMainboardOnly = false;
     let lastSkillBrief = "";
     let weakExpanded = false;
     let pollTimer = null;
+
+    function isMainboard10cm(code) {
+      const c = String(code || "").trim();
+      return c.startsWith("60") || c.startsWith("00");
+    }
 
     function showToast(msg) {
       const el = document.getElementById("toast");
@@ -1041,8 +1138,10 @@
     function renderScan(scan) {
       const label = scan.pool_label ? `【${scan.pool_label}】` : "";
       const isRunning = scan.status === "running";
-      const pendingList = scan.pending_hits || [];
-      const recoveredList = scan.hits || [];
+      const rawPending = scan.pending_hits || [];
+      const rawRecovered = scan.hits || [];
+      const pendingList = bajieMainboardOnly ? rawPending.filter(x => isMainboard10cm(x.code)) : rawPending;
+      const recoveredList = bajieMainboardOnly ? rawRecovered.filter(x => isMainboard10cm(x.code)) : rawRecovered;
       document.getElementById("pendingCnt").textContent = pendingList.length;
       document.getElementById("recoveredCnt").textContent = recoveredList.length;
 
@@ -1275,11 +1374,143 @@
       scanView = "recovered";
       if (latestScan) renderScan(latestScan);
     });
+    document.getElementById("btnBajieMainboard").addEventListener("click", () => {
+      bajieMainboardOnly = !bajieMainboardOnly;
+      document.getElementById("btnBajieMainboard").classList.toggle("mb-active", bajieMainboardOnly);
+      if (latestScan) renderScan(latestScan);
+      showToast(bajieMainboardOnly ? "已开启：只看主板 10cm（已屏蔽 20cm）" : "已恢复显示全部板块");
+    });
+
+    /* ---- 云端持仓盯盘条逻辑 ---- */
+    const HOLD_BACKUP_KEY = "cloud_holdings_backup_v1";
+    let holdSyncTried = false;
+
+    function getLocalHoldBackup() {
+      try { return JSON.parse(localStorage.getItem(HOLD_BACKUP_KEY) || "[]"); } catch { return []; }
+    }
+    function setLocalHoldBackup(items) {
+      try { localStorage.setItem(HOLD_BACKUP_KEY, JSON.stringify(items || [])); } catch {}
+    }
+
+    async function loadCloudHoldings() {
+      try {
+        const r = await fetch("/api/holdings");
+        const data = await r.json();
+        // 若 Render 免费版休眠重启导致云端为空，但浏览器有备份，自动恢复到云端
+        if (data.count === 0 && !holdSyncTried) {
+          const bk = getLocalHoldBackup();
+          if (bk.length > 0) {
+            holdSyncTried = true;
+            await fetch("/api/holdings/sync", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ items: bk }),
+            });
+            return loadCloudHoldings();
+          }
+        }
+        renderCloudHoldings(data);
+        if (data.items) setLocalHoldBackup(data.items);
+      } catch {}
+    }
+
+    function renderCloudHoldings(data) {
+      const items = data.items || [];
+      document.getElementById("holdCnt").textContent = items.length;
+      const hint = document.getElementById("holdSummaryHint");
+      const wrap = document.getElementById("holdTableWrap");
+      const tbody = document.getElementById("holdTbody");
+      if (!items.length) {
+        hint.textContent = "空仓中 · 点击「➕ 记一笔持仓」或卡片「⭐ 持仓」即可云端实时盯盘";
+        wrap.style.display = "none";
+        return;
+      }
+      const dangers = items.filter(x => x.alert_level === "danger").length;
+      hint.textContent = dangers > 0
+        ? `⚠️ 有 ${dangers} 只触及止损/风控红线！云端实时更新 (${data.updated_at.slice(11, 16)})`
+        : `云端实时盯盘中 (${data.updated_at.slice(11, 16)}) · 建议盈利单拿满 5~8 天波段`;
+      wrap.style.display = "block";
+      tbody.innerHTML = items.map(h => {
+        const pnlCls = h.pnl_pct >= 0 ? "up" : "down";
+        const pnlStr = `${h.pnl_pct >= 0 ? "+" : ""}${h.pnl_pct.toFixed(2)}%` + (h.pnl_yuan !== null ? ` (${h.pnl_yuan >= 0 ? "+" : ""}${Math.round(h.pnl_yuan)})` : "");
+        const stopStr = h.stop_price > 0
+          ? `${h.stop_price.toFixed(2)} (${h.stop_dist_pct >= 0 ? "+" : ""}${h.stop_dist_pct}%)`
+          : "未设";
+        const aCls = h.alert_level === "danger" ? "h-alert-danger" : h.alert_level === "good" ? "h-alert-good" : h.alert_level === "ok" ? "h-alert-ok" : "hint";
+        return `
+          <tr>
+            <td><b>${h.name}</b> <span class="mono" style="color:var(--muted);">${h.code}</span></td>
+            <td class="r mono">${h.price.toFixed(2)} ${fmtPct(h.chg_pct)}</td>
+            <td class="r mono">${h.buy_price.toFixed(2)}</td>
+            <td class="r mono ${pnlCls}"><b>${pnlStr}</b></td>
+            <td class="r mono">${stopStr}</td>
+            <td class="r mono">${h.hold_days}天</td>
+            <td class="${aCls}">${h.alert}</td>
+            <td class="r"><button class="btn" style="padding:2px 8px;" onclick="window.removeCloudHolding('${h.code}')">已清仓</button></td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    window.removeCloudHolding = async function (code) {
+      await fetch(`/api/holdings/${code}`, { method: "DELETE" });
+      setLocalHoldBackup(getLocalHoldBackup().filter(x => x.code !== code));
+      showToast(`已从云端持仓移除 ${code}`);
+      loadCloudHoldings();
+    };
+
+    window.prefillCloudHolding = function (code, buyPrice, stopPrice) {
+      document.getElementById("hCode").value = code || "";
+      document.getElementById("hBuyPrice").value = buyPrice ? Number(buyPrice).toFixed(2) : "";
+      document.getElementById("hStopPrice").value = stopPrice ? Number(stopPrice).toFixed(2) : "";
+      document.getElementById("hBuyDate").value = new Date().toISOString().slice(0, 10);
+      document.getElementById("holdForm").classList.add("show");
+      document.getElementById("holdingsBar").scrollIntoView({ behavior: "smooth", block: "center" });
+    };
+
+    document.getElementById("btnToggleHoldForm").addEventListener("click", () => {
+      const f = document.getElementById("holdForm");
+      if (!document.getElementById("hBuyDate").value) {
+        document.getElementById("hBuyDate").value = new Date().toISOString().slice(0, 10);
+      }
+      f.classList.toggle("show");
+    });
+    document.getElementById("btnCancelHold").addEventListener("click", () => {
+      document.getElementById("holdForm").classList.remove("show");
+    });
+    document.getElementById("btnRefreshHold").addEventListener("click", () => {
+      loadCloudHoldings();
+      showToast("正在刷新云端持仓实时盈亏...");
+    });
+    document.getElementById("btnSaveHold").addEventListener("click", async () => {
+      const code = document.getElementById("hCode").value.trim();
+      const buy_price = Number(document.getElementById("hBuyPrice").value);
+      const stop_price = Number(document.getElementById("hStopPrice").value || 0);
+      const buy_date = document.getElementById("hBuyDate").value || new Date().toISOString().slice(0, 10);
+      const shares = Number(document.getElementById("hShares").value || 0);
+      if (!code || !(buy_price > 0)) return showToast("请填写 6 位股票代码和买入价");
+      const r = await fetch("/api/holdings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, buy_price, stop_price, buy_date, shares }),
+      });
+      const j = await r.json();
+      if (!j.ok) return showToast(j.error || "保存失败");
+      document.getElementById("holdForm").classList.remove("show");
+      document.getElementById("hCode").value = "";
+      document.getElementById("hBuyPrice").value = "";
+      document.getElementById("hStopPrice").value = "";
+      document.getElementById("hShares").value = "";
+      showToast(`已云端记入持仓 ${j.item.name}(${j.item.code})！`);
+      loadCloudHoldings();
+    });
 
     document.getElementById("btnExportTHS").addEventListener("click", () => {
       if (!latestScan) return showToast("数据尚未加载完成");
-      const pendingList = latestScan.pending_hits || [];
-      const recoveredList = latestScan.hits || [];
+      const rawPending = latestScan.pending_hits || [];
+      const rawRecovered = latestScan.hits || [];
+      const pendingList = bajieMainboardOnly ? rawPending.filter(x => isMainboard10cm(x.code)) : rawPending;
+      const recoveredList = bajieMainboardOnly ? rawRecovered.filter(x => isMainboard10cm(x.code)) : rawRecovered;
       const usePending = scanView === "pending" && (latestScan.mode === "all" || pendingList.length > 0);
       const list = usePending ? pendingList : recoveredList;
       if (!list.length) return showToast("当前列表暂无可导出的股票");
@@ -1358,6 +1589,7 @@
 
     window.WyckoffApp.init();
     loadDashboard(false);
+    loadCloudHoldings();
     // 后台静默预热威科夫红绿灯与临战数量角标
     setTimeout(() => { if (!window.WyckoffApp.isLoaded()) window.WyckoffApp.load(false); }, 1200);
   </script>

@@ -19,9 +19,17 @@
   let wkFilter = "focus"; // focus | all | buy | spring | near_lo | need_check
   let wkSort = "dist";    // dist | rs | vol | pos
   let wkSearch = "";
+  let wkMainboardOnly = false;
   let wkOverrides = loadLocalOverrides();
   let wkPageLimit = 36;   // 分页渲染防卡顿，支持一键展开全部
   let modalStockCode = null;
+  let modalZoomItem = null;
+  let modalZoomGeom = null;
+
+  function isMainboard10cm(code) {
+    const c = String(code || "").trim();
+    return c.startsWith("60") || c.startsWith("00");
+  }
 
   function loadLocalOverrides() {
     try {
@@ -78,11 +86,6 @@
   function renderTrafficLight(m, sync) {
     const box = document.getElementById("wkTrafficBox");
     if (!box || !m) return;
-    const lightCls = m.light === "绿灯" ? "wk-light-green" : m.light === "黄灯" ? "wk-light-yellow" : "wk-light-red";
-    const lightDot = m.light === "绿灯" ? "🟢" : m.light === "黄灯" ? "🟡" : "🔴";
-    const coolBadge = m.cooldown
-      ? `<span class="wk-pill-danger">⛔ 暴跌敏感期：禁开新仓</span>`
-      : `<span class="wk-pill-ok">✅ 非暴跌敏感期</span>`;
     const fmtIdx = (idx) => {
       if (!idx) return "";
       const cls = idx.chg >= 0 ? "up" : "down";
@@ -93,17 +96,16 @@
       ? `⏳ K线同步中 ${sync.done}/${sync.total}`
       : `✅ 实时行情已同步 (${wkData.as_of})`;
 
-    box.className = `wk-traffic ${lightCls}`;
+    // 精简成一行紧凑指数条（大盘红绿灯与仓位上限已在全局顶部横幅统一展示）
+    box.className = "wk-traffic";
+    box.style.padding = "8px 14px";
     box.innerHTML = `
-      <div class="wk-traffic-main">
-        <span class="wk-light-title">${lightDot} 大盘${m.light}</span>
-        <span class="wk-pill-cap">仓位上限 ${m.cap}（最多 ${m.max_stocks} 只）</span>
-        ${coolBadge}
+      <div class="wk-traffic-main" style="justify-content:space-between;">
+        <div class="wk-traffic-indices">
+          ${fmtIdx(m.gz2000)}
+          ${fmtIdx(m.sh)}
+        </div>
         <span class="wk-sync-tag">${syncTxt}</span>
-      </div>
-      <div class="wk-traffic-indices">
-        ${fmtIdx(m.gz2000)}
-        ${fmtIdx(m.sh)}
       </div>
     `;
   }
@@ -119,6 +121,10 @@
     const rawPool = getActiveRawPool();
     if (!rawPool.length) return [];
     let list = rawPool.map(getEffectiveItem);
+
+    if (wkMainboardOnly) {
+      list = list.filter(x => isMainboard10cm(x.code));
+    }
 
     if (wkSearch) {
       const q = wkSearch.toLowerCase();
@@ -151,7 +157,10 @@
 
   function updateFilterCounts() {
     const rawPool = getActiveRawPool();
-    const all = rawPool.map(getEffectiveItem);
+    let all = rawPool.map(getEffectiveItem);
+    if (wkMainboardOnly) {
+      all = all.filter(x => isMainboard10cm(x.code));
+    }
     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
     setTxt("wkCntAll", all.length);
     setTxt("wkCntFocus", all.filter(x => x.is_focus || x._edited).length);
@@ -257,9 +266,29 @@
       ctx.fillRect(cx - barW / 2, volBaseY - vh, barW, vh);
     }
 
+    // 叠加 MA20 生命线（浅蓝线）
+    ctx.save();
+    ctx.strokeStyle = "rgba(144, 202, 249, 0.85)";
+    ctx.lineWidth = opts.large ? 1.5 : 1.15;
+    ctx.beginPath();
+    let startedMa = false;
+    for (let i = 0; i < n; i++) {
+      const idx = start + i;
+      if (idx < 19) continue;
+      let sum20 = 0;
+      for (let j = idx - 19; j <= idx; j++) sum20 += cArr[j];
+      const ma20 = sum20 / 20;
+      const cx = padL + (i + 0.5) * step;
+      const cy = Math.max(padT, Math.min(padT + priceH, yOf(ma20)));
+      if (!startedMa) { ctx.moveTo(cx, cy); startedMa = true; }
+      else ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+    ctx.restore();
+
     // 右轴标签绘制辅助（绝不遮挡 K 线）
     const drawHLine = (price, color, label, dashed) => {
-      if (!price || price <= 0) return;
+      if (!price || price <= 0) return -999;
       const y = Math.max(padT + 4, Math.min(padT + priceH - 4, yOf(price)));
       ctx.save();
       ctx.strokeStyle = color;
@@ -284,16 +313,38 @@
         ctx.font = "11px Microsoft YaHei, sans-serif";
         ctx.fillText(label, padL + 4, y - 8);
       }
+      return y;
     };
 
-    drawHLine(item.box_lo, "#26a69a", "下沿", true);
-    drawHLine(item.trigger, "#f5b942", "触发(可拖)", true);
+    const yLo = drawHLine(item.box_lo, "#26a69a", "下沿", true);
+    const yTrig = drawHLine(item.trigger, "#f5b942", "触发(可拖)", true);
 
-    // 现价右侧灰标
+    // 现价右侧蓝标：与触发价/下沿防碰撞（间距 < 16px 时自动隐藏避免重叠）
     const yNow = Math.max(padT + 4, Math.min(padT + priceH - 4, yOf(item.close)));
-    ctx.fillStyle = "#4f8cff";
-    ctx.font = "10px Consolas, monospace";
-    ctx.fillText(Number(item.close).toFixed(2), padL + plotW + 5, yNow);
+    if (Math.abs(yNow - yTrig) >= 16 && Math.abs(yNow - yLo) >= 16) {
+      ctx.fillStyle = "#4f8cff";
+      ctx.font = "10px Consolas, monospace";
+      ctx.textBaseline = "middle";
+      ctx.fillText(Number(item.close).toFixed(2), padL + plotW + 5, yNow);
+    }
+
+    // 大图鼠标悬停十字星
+    if (opts.large && typeof opts.hoverIdx === "number" && opts.hoverIdx >= 0 && opts.hoverIdx < n) {
+      const hi = opts.hoverIdx;
+      const hx = padL + (hi + 0.5) * step;
+      const hy = Math.max(padT, Math.min(padT + priceH, yOf(cArr[start + hi])));
+      ctx.save();
+      ctx.strokeStyle = "rgba(230, 237, 247, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(hx, padT);
+      ctx.lineTo(hx, volBaseY);
+      ctx.moveTo(padL, hy);
+      ctx.lineTo(padL + plotW, hy);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // 大图底部日期刻度
     if (opts.large && dArr.length > start) {
@@ -306,7 +357,7 @@
       });
     }
 
-    return { yOf, pOf, padT, priceH, minP, maxP };
+    return { yOf, pOf, padL, padT, plotW, priceH, minP, maxP, start, n, step };
   }
 
   function syncCardMetrics(cardEl, rawItem) {
@@ -495,6 +546,7 @@
 
           <div class="wk-card-foot">
             <button class="${btnCls}" data-act="confirm">${btnTxt}</button>
+            <button class="btn" data-act="hold" title="一键记入云端持仓盯盘条">⭐ 持仓</button>
             <button class="btn" data-act="log">📝 日志</button>
           </div>
           <div class="wk-log-box" style="display:none;">${item.remark || "暂无历史记录"}</div>
@@ -539,6 +591,13 @@
         lb.style.display = lb.style.display === "none" ? "block" : "none";
       });
 
+      cardEl.querySelector("[data-act='hold']")?.addEventListener("click", () => {
+        const cur = getEffectiveItem(rawItem);
+        if (typeof window.prefillCloudHolding === "function") {
+          window.prefillCloudHolding(cur.code, cur.close, cur.box_lo);
+        }
+      });
+
       cardEl.querySelector("[data-act='zoom']").addEventListener("click", () => {
         openZoomModal(rawItem);
       });
@@ -554,19 +613,55 @@
     }
   }
 
-  /* ---- K线大图 + 精确调线弹窗 ---- */
+  /* ---- K线大图 + 十字星明细 + 精确调线弹窗 ---- */
   function openZoomModal(rawItem) {
     modalStockCode = rawItem.code;
     const item = getEffectiveItem(rawItem);
+    modalZoomItem = item;
     const modal = document.getElementById("wkZoomModal");
     document.getElementById("wkZoomTitle").textContent = `${item.name} (${item.code}) · ${item.status} · RS ${item.rs_20d >= 0 ? "+" : ""}${item.rs_20d}%`;
     document.getElementById("wkZoomTrig").value = item.trigger.toFixed(2);
     document.getElementById("wkZoomLo").value = item.box_lo.toFixed(2);
     document.getElementById("wkZoomRemark").textContent = item.remark || "暂无日志";
+    const hud = document.getElementById("wkZoomHud");
+    if (hud) hud.textContent = "💡 浅蓝线 = MA20生命线 · 移动鼠标查看任意K线十字星与量价明细";
     modal.classList.add("show");
     requestAnimationFrame(() => {
       const c = document.getElementById("wkZoomCanvas");
-      drawKlineCanvas(c, item, { large: true, maxBars: 90 });
+      modalZoomGeom = drawKlineCanvas(c, item, { large: true, maxBars: 90 });
+    });
+  }
+
+  function bindZoomCrosshair() {
+    const c = document.getElementById("wkZoomCanvas");
+    if (!c) return;
+    const handleMove = (e) => {
+      if (!modalZoomItem || !modalZoomGeom) return;
+      const rect = c.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const mx = clientX - rect.left;
+      const hi = Math.floor((mx - modalZoomGeom.padL) / modalZoomGeom.step);
+      if (hi < 0 || hi >= modalZoomGeom.n) return;
+      drawKlineCanvas(c, modalZoomItem, { large: true, maxBars: 90, hoverIdx: hi });
+      const k = modalZoomItem.k || {};
+      const idx = modalZoomGeom.start + hi;
+      const o = k.o[idx], h = k.h[idx], l = k.l[idx], cl = k.c[idx], v = k.v[idx], dt = k.d[idx];
+      const prevC = idx > 0 ? k.c[idx - 1] : o;
+      const pct = prevC > 0 ? ((cl / prevC - 1) * 100).toFixed(2) : "0.00";
+      let vrStr = "--";
+      if (idx >= 20) {
+        let s20 = 0;
+        for (let j = idx - 20; j < idx; j++) s20 += k.v[j];
+        if (s20 > 0) vrStr = (v / (s20 / 20)).toFixed(2) + "x";
+      }
+      const hud = document.getElementById("wkZoomHud");
+      if (hud) {
+        hud.textContent = `📅 ${dt} | 开 ${o} 高 ${h} 低 ${l} 收 ${cl} (${Number(pct) >= 0 ? "+" : ""}${pct}%) | 20日量比 ${vrStr}`;
+      }
+    };
+    c.addEventListener("mousemove", handleMove);
+    c.addEventListener("mouseleave", () => {
+      if (modalZoomItem) drawKlineCanvas(c, modalZoomItem, { large: true, maxBars: 90 });
     });
   }
 
@@ -778,6 +873,17 @@
       const box = document.getElementById("wkElimBox");
       if (box) box.style.display = box.style.display === "none" ? "block" : "none";
     });
+
+    // 只看主板 10cm 开关
+    document.getElementById("wkBtnMainboard")?.addEventListener("click", () => {
+      wkMainboardOnly = !wkMainboardOnly;
+      wkPageLimit = 36;
+      document.getElementById("wkBtnMainboard").classList.toggle("mb-active", wkMainboardOnly);
+      renderCards();
+      toast(wkMainboardOnly ? "已开启：只看主板 10cm（已屏蔽 20cm）" : "已恢复显示全部板块");
+    });
+
+    bindZoomCrosshair();
 
     // 大图弹窗控制
     document.getElementById("wkZoomClose")?.addEventListener("click", () => document.getElementById("wkZoomModal").classList.remove("show"));

@@ -32,6 +32,12 @@ from wyckoff_engine import (
     start_wyckoff_full_scan_async,
     start_wyckoff_refresh_async,
 )
+from holdings_store import (
+    delete_holding,
+    get_holdings_live,
+    sync_holdings_bulk,
+    upsert_holding,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_HTML = (BASE_DIR / "static" / "index.html") if (BASE_DIR / "static" / "index.html").exists() else (BASE_DIR / "index.html")
@@ -88,6 +94,20 @@ class CustomScanRequest(BaseModel):
 
 class WyckoffOverrideRequest(BaseModel):
     items: dict
+
+
+class HoldingUpsertRequest(BaseModel):
+    code: str
+    name: str = ""
+    buy_price: float
+    stop_price: float = 0.0
+    buy_date: str = ""
+    shares: int = 0
+    note: str = ""
+
+
+class HoldingSyncRequest(BaseModel):
+    items: List[dict]
 
 
 @app.get("/")
@@ -169,6 +189,26 @@ def api_wyckoff_scan(
 @app.get("/api/daily-refresh")
 def api_daily_refresh():
     return JSONResponse(_trigger_all_daily_refresh(force=True))
+
+
+@app.get("/api/holdings")
+def api_holdings_list():
+    return JSONResponse(get_holdings_live())
+
+
+@app.post("/api/holdings")
+def api_holdings_upsert(req: HoldingUpsertRequest):
+    return JSONResponse(upsert_holding(req.dict()))
+
+
+@app.delete("/api/holdings/{code}")
+def api_holdings_delete(code: str):
+    return JSONResponse(delete_holding(code))
+
+
+@app.post("/api/holdings/sync")
+def api_holdings_sync(req: HoldingSyncRequest):
+    return JSONResponse(sync_holdings_bulk(req.items))
 
 
 if __name__ == "__main__":
