@@ -10,6 +10,7 @@
 
 (function () {
   const STORAGE_KEY = "wyckoff_box_overrides_v2";
+  const HIDDEN_KEY = "wyckoff_box_hidden_v1";
   let wkData = null;
   let wkScanData = null;
   let wkPoolMode = "curated"; // curated (167精选池) | discovered (全A新发现箱体)
@@ -21,6 +22,7 @@
   let wkSearch = "";
   let wkMainboardOnly = false;
   let wkOverrides = loadLocalOverrides();
+  let wkHidden = loadLocalHidden();
   let wkPageLimit = 36;   // 分页渲染防卡顿，支持一键展开全部
   let modalStockCode = null;
   let modalZoomItem = null;
@@ -43,6 +45,21 @@
   function saveLocalOverrides() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(wkOverrides));
+    } catch {}
+  }
+
+  function loadLocalHidden() {
+    try {
+      const raw = localStorage.getItem(HIDDEN_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveLocalHidden() {
+    try {
+      localStorage.setItem(HIDDEN_KEY, JSON.stringify(wkHidden));
     } catch {}
   }
 
@@ -120,7 +137,7 @@
   function getFilteredList() {
     const rawPool = getActiveRawPool();
     if (!rawPool.length) return [];
-    let list = rawPool.map(getEffectiveItem);
+    let list = rawPool.filter(x => !wkHidden[x.code]).map(getEffectiveItem);
 
     if (wkMainboardOnly) {
       list = list.filter(x => isMainboard10cm(x.code));
@@ -162,7 +179,7 @@
 
   function updateFilterCounts() {
     const rawPool = getActiveRawPool();
-    let all = rawPool.map(getEffectiveItem);
+    let all = rawPool.filter(x => !wkHidden[x.code]).map(getEffectiveItem);
     if (wkMainboardOnly) {
       all = all.filter(x => isMainboard10cm(x.code));
     }
@@ -578,6 +595,7 @@
             <button class="${btnCls}" data-act="confirm">${btnTxt}</button>
             <button class="btn" data-act="hold" title="一键记入云端持仓盯盘条">⭐ 持仓</button>
             <button class="btn" data-act="log">📝 日志</button>
+            <button class="btn" data-act="hide" title="剔除误判或已脱离箱体的标的（刷新不恢复，可在定版清单撤销）" style="color:var(--muted);">🗑️ 剔除</button>
           </div>
           <div class="wk-log-box" style="display:none;">${item.remark || "暂无历史记录"}</div>
         </div>
@@ -630,6 +648,21 @@
 
       cardEl.querySelector("[data-act='zoom']").addEventListener("click", () => {
         openZoomModal(rawItem);
+      });
+
+      cardEl.querySelector("[data-act='hide']")?.addEventListener("click", () => {
+        wkHidden[rawItem.code] = {
+          code: rawItem.code,
+          name: rawItem.name,
+          at: new Date().toISOString().slice(0, 10),
+        };
+        if (wkOverrides[rawItem.code]) {
+          delete wkOverrides[rawItem.code];
+          saveLocalOverrides();
+        }
+        saveLocalHidden();
+        renderCards();
+        toast(`已剔除 ${rawItem.name}(${rawItem.code})（可在顶部「定版清单」里随时恢复）`);
       });
     });
 
@@ -722,10 +755,12 @@
     const modal = document.getElementById("wkFinalModal");
     const listEl = document.getElementById("wkFinalList");
     const keys = Object.keys(wkOverrides);
+    const hiddenKeys = Object.keys(wkHidden);
+    let html = "";
     if (!keys.length) {
-      listEl.innerHTML = `<div class="empty">暂未加入任何定版标的。在卡片上拖动金色触发线或点击「箱体无误」即可加入（自动本地防丢保存）。</div>`;
+      html += `<div class="empty">暂未加入任何定版标的。在卡片上拖动黄/绿线或点击「箱体无误」即可加入（自动本地防丢保存）。</div>`;
     } else {
-      listEl.innerHTML = keys.map(code => {
+      html += keys.map(code => {
         const it = wkOverrides[code];
         return `
           <div class="wk-final-row">
@@ -734,15 +769,50 @@
           </div>
         `;
       }).join("");
-      listEl.querySelectorAll("[data-del]").forEach(btn => {
-        btn.addEventListener("click", () => {
-          delete wkOverrides[btn.dataset.del];
-          saveLocalOverrides();
-          openFinalModal();
-          renderCards();
-        });
-      });
     }
+    if (hiddenKeys.length) {
+      html += `
+        <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:12px;color:var(--muted);">🗑️ 已手动剔除（共 ${hiddenKeys.length} 只，刷新不会再出现）</span>
+          <button class="btn" id="wkRestoreAllHidden" style="padding:2px 8px;font-size:11px;">全部恢复</button>
+        </div>
+      ` + hiddenKeys.map(code => {
+        const h = wkHidden[code];
+        return `
+          <div class="wk-final-row" style="opacity:0.85;">
+            <div><b>${h.name || code}</b> <span class="mono" style="color:var(--muted);">${code}</span> <span style="font-size:11px;color:var(--muted);">(${h.at || ""})</span></div>
+            <button class="btn" data-restore="${code}" style="padding:2px 8px;">恢复</button>
+          </div>
+        `;
+      }).join("");
+    }
+    listEl.innerHTML = html;
+    listEl.querySelectorAll("[data-del]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        delete wkOverrides[btn.dataset.del];
+        saveLocalOverrides();
+        openFinalModal();
+        renderCards();
+      });
+    });
+    listEl.querySelectorAll("[data-restore]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const c = btn.dataset.restore;
+        const nm = wkHidden[c]?.name || c;
+        delete wkHidden[c];
+        saveLocalHidden();
+        openFinalModal();
+        renderCards();
+        toast(`已恢复 ${nm}(${c})`);
+      });
+    });
+    listEl.querySelector("#wkRestoreAllHidden")?.addEventListener("click", () => {
+      wkHidden = {};
+      saveLocalHidden();
+      openFinalModal();
+      renderCards();
+      toast("已恢复全部手动剔除的标的");
+    });
     modal.classList.add("show");
   }
 
