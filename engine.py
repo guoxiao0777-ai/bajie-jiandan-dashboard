@@ -769,6 +769,18 @@ def _get_all_a_symbols() -> List[str]:
     return list(STOCK_UNIVERSE)
 
 
+def _compact_kline(df: pd.DataFrame, max_bars: int = 100) -> Dict[str, List[Any]]:
+    sub = df.tail(max_bars)
+    return {
+        "d": [str(x) for x in sub["date"].tolist()],
+        "o": [round(float(x), 3) for x in sub["open"].tolist()],
+        "h": [round(float(x), 3) for x in sub["high"].tolist()],
+        "l": [round(float(x), 3) for x in sub["low"].tolist()],
+        "c": [round(float(x), 3) for x in sub["close"].tolist()],
+        "v": [round(float(x), 1) for x in sub["volume"].tolist()],
+    }
+
+
 def _run_full_a_scan_worker() -> None:
     try:
         all_syms = _get_all_a_symbols()
@@ -792,7 +804,7 @@ def _run_full_a_scan_worker() -> None:
             q = quotes.get(sym)
             if not q or q["price"] <= 0:
                 return None
-            df = fetch_tx_kline(sym, 80)
+            df = fetch_tx_kline(sym, 100)
             if df is None:
                 return None
             m = analyze_kline_metrics(df, live_quote=q)
@@ -807,6 +819,7 @@ def _run_full_a_scan_worker() -> None:
                 "chg_pct": round(q["chg_pct"], 2),
                 "amount_yi": q["amount_yi"],
                 "float_mv_yi": q.get("float_mv_yi", 0.0),
+                "k": _compact_kline(df, 100),
             }
             return {
                 "recovery": {**base, **m["recovery"]} if m["recovery"] else None,
@@ -985,7 +998,7 @@ def scan_abnormal_recovery(
         q = quotes.get(sym)
         if not q or q["price"] <= 0:
             return None
-        df = fetch_tx_kline(sym, 80)
+        df = fetch_tx_kline(sym, 100)
         if df is None:
             return None
         m = analyze_kline_metrics(df, live_quote=q)
@@ -1000,6 +1013,7 @@ def scan_abnormal_recovery(
             "chg_pct": round(q["chg_pct"], 2),
             "amount_yi": q["amount_yi"],
             "float_mv_yi": q.get("float_mv_yi", 0.0),
+            "k": _compact_kline(df, 100),
             **m["recovery"],
         }
 

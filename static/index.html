@@ -930,21 +930,11 @@
         </div>
         <div id="scanHotIndustries" style="display:none;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;"></div>
 
-        <div style="overflow-x:auto;">
-          <table>
-            <thead>
-              <tr id="scanTheadRow">
-                <th>标的 / 代码</th>
-                <th class="r">现价</th>
-                <th class="r">异动量日</th>
-                <th class="r">明日预警价(高 / 距触发)</th>
-                <th class="r">硬止损(低 / 距损)</th>
-              </tr>
-            </thead>
-            <tbody id="scanBody">
-              <tr><td colspan="5" class="empty">正在扫描异动量标的...</td></tr>
-            </tbody>
-          </table>
+        <div id="scanCardGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;">
+          <div class="empty" style="grid-column:1/-1;">正在扫描异动量标的...</div>
+        </div>
+        <div id="scanMoreWrap" style="display:none;margin-top:10px;">
+          <button class="collapse-btn" id="scanMoreBtn">展开更多</button>
         </div>
       </section>
     </div>
@@ -1280,76 +1270,114 @@
         }
       }
 
-      document.getElementById("scanTheadRow").innerHTML = usePending
-        ? `<th>标的 / 代码</th><th class="r">现价</th><th class="r">异动量日</th><th class="r">明日预警价(高 / 距触发)</th><th class="r">硬止损(低 / 距损)</th>`
-        : `<th>标的 / 代码</th><th class="r">现价</th><th class="r">收复天数</th><th class="r">触发位(高)</th><th class="r">硬止损(低 / 距损)</th>`;
-
-      const body = document.getElementById("scanBody");
+      const grid = document.getElementById("scanCardGrid");
+      const moreWrap = document.getElementById("scanMoreWrap");
       const list = usePending ? pendingList : recoveredList;
+      if (!grid) return;
+
       if (!list || list.length === 0) {
-        body.innerHTML = isRunning
-          ? `<tr><td colspan="5" class="empty">正在全A扫描全部合格标的（约需30-60秒），命中标的将实时出现...</td></tr>`
-          : `<tr><td colspan="5" class="empty">当前视图暂无符合严格条件的标的（宁缺毋滥）。</td></tr>`;
+        grid.innerHTML = isRunning
+          ? `<div class="empty" style="grid-column:1/-1;">正在全A扫描全部合格标的（约需30-60秒），命中标的将实时出现...</div>`
+          : `<div class="empty" style="grid-column:1/-1;">当前视图暂无符合严格条件的标的（宁缺毋滥）。</div>`;
+        if (moreWrap) moreWrap.style.display = "none";
         return;
       }
 
-      if (usePending) {
-        body.innerHTML = list.map(h => {
-          const nearTag = h.to_trigger_pct <= 3 ? ` <span class="tag tag-golden">临门一脚</span>` : "";
-          const resTag = isStrongSectorResonance(h.industry) ? ` <span class="tag tag-golden">🔥共振</span>` : "";
-          const indTag = h.industry ? `<span class="tag tag-weak" style="margin-left:4px;font-weight:500;">${h.industry}</span>` : "";
-          const conceptTags = (h.concepts || []).slice(0, 2).map(c => `<span class="tag tag-concept" style="margin-left:4px;">${c}</span>`).join("");
-          const maTag = h.above_ma20 === true ? ` <span class="tag tag-bull">MA20上</span>` : "";
-          const posTag = h.pos60 !== undefined ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">位${h.pos60}%</span>` : "";
-          const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
-          const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
-          const dayTxt = h.days_since === 0 ? "今日" : `${h.days_since}日前`;
-          const kBtn = `<button class="btn" style="padding:1px 7px;font-size:11px;margin-left:6px;" onclick='window.openAbKlineModal(${JSON.stringify({symbol:h.symbol,code:h.code,name:h.name,trigger_high:h.trigger_high,stop_low:h.stop_low,ab_date:h.ab_date,price:h.price,chg_pct:h.chg_pct,mode:"pending",to_trigger_pct:h.to_trigger_pct,stop_dist_pct:h.stop_dist_pct})})'>📊 K线</button>`;
-          return `
-            <tr>
-              <td style="white-space:normal;line-height:1.7;">
-                <div><b style="font-size:13.5px;">${h.name}</b><span class="code-badge">${h.code}</span>${mvTag}${posTag}${kBtn}</div>
-                <div style="margin-top:2px;">${indTag}${conceptTags}${resTag}${maTag}${nearTag}</div>
-              </td>
-              <td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td>
-              <td class="r mono"><b>${dayTxt}</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td>
-              <td class="r mono"><b class="up">${Number(h.trigger_high).toFixed(2)}</b> <span style="color:var(--muted);">(+${h.to_trigger_pct}%)</span></td>
-              <td class="r mono"><span class="down">${Number(h.stop_low).toFixed(2)}</span> <span style="color:var(--muted);">(-${h.stop_dist_pct}%)</span>${riskWarn}</td>
-            </tr>
-          `;
-        }).join("");
-        return;
-      }
-
-      body.innerHTML = list.map(h => {
-        const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
-        const resTag = isStrongSectorResonance(h.industry) ? ` <span class="tag tag-golden">🔥共振</span>` : "";
-        const indTag = h.industry ? `<span class="tag tag-weak" style="margin-left:4px;font-weight:500;">${h.industry}</span>` : "";
-        const conceptTags = (h.concepts || []).slice(0, 2).map(c => `<span class="tag tag-concept" style="margin-left:4px;">${c}</span>`).join("");
-        const maTag = h.above_ma20 === true ? ` <span class="tag tag-bull">MA20上</span>` : "";
+      const visible = list.slice(0, abPageLimit);
+      grid.innerHTML = visible.map((h, i) => {
+        const nearTag = usePending && h.to_trigger_pct <= 3 ? `<span class="tag tag-golden">临门一脚</span>` : "";
+        const resTag = isStrongSectorResonance(h.industry) ? `<span class="tag tag-golden">🔥共振</span>` : "";
+        const indTag = h.industry ? `<span class="tag tag-weak" style="font-weight:500;">${h.industry}</span>` : "";
+        const conceptTags = (h.concepts || []).slice(0, 2).map(c => `<span class="tag tag-concept">${c}</span>`).join("");
+        const maTag = h.above_ma20 === true ? `<span class="tag tag-bull">MA20上</span>` : "";
         const posTag = h.pos60 !== undefined ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">位${h.pos60}%</span>` : "";
-        const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
-        const kBtn = `<button class="btn" style="padding:1px 7px;font-size:11px;margin-left:6px;" onclick='window.openAbKlineModal(${JSON.stringify({symbol:h.symbol,code:h.code,name:h.name,trigger_high:h.trigger_high,stop_low:h.stop_low,ab_date:h.ab_date,price:h.price,chg_pct:h.chg_pct,mode:"recovered",recovery_days:h.recovery_days,stop_dist_pct:h.stop_dist_pct})})'>📊 K线</button>`;
+        const riskWarn = h.stop_dist_pct > 8 ? `<span class="tag tag-warn">&gt;8%</span>` : "";
+        const mvTag = h.float_mv_yi > 0 ? `<span class="wk-mv">${Math.round(h.float_mv_yi)}亿</span>` : "";
+        const dayStr = usePending
+          ? `${h.days_since === 0 ? "今日" : h.days_since + "日前"} (${(h.ab_date || "").slice(5)})`
+          : `${h.recovery_days}日收复 (${(h.ab_date || "").slice(5)})`;
+        const trigSub = usePending ? ` (+${h.to_trigger_pct}%)` : "";
+
         return `
-          <tr>
-            <td style="white-space:normal;line-height:1.7;">
-              <div><b style="font-size:13.5px;">${h.name}</b><span class="code-badge">${h.code}</span>${mvTag}${posTag}${kBtn}</div>
-              <div style="margin-top:2px;">${indTag}${conceptTags}${resTag}${maTag}</div>
-            </td>
-            <td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td>
-            <td class="r mono"><b>${h.recovery_days}日</b> <span style="color:var(--muted);font-size:11px;">(${h.ab_date.slice(5)})</span></td>
-            <td class="r mono">${Number(h.trigger_high).toFixed(2)}</td>
-            <td class="r mono"><span class="down">${Number(h.stop_low).toFixed(2)}</span> <span style="color:var(--muted);">(-${h.stop_dist_pct}%)</span>${riskWarn}</td>
-          </tr>
+          <div class="wk-card" data-ab-idx="${i}">
+            <div class="wk-card-top">
+              <div>
+                <b class="wk-name">${h.name}</b><span class="code-badge">${h.code}</span>${mvTag}${posTag}
+              </div>
+              <div style="display:flex;gap:4px;align-items:center;">
+                <span class="mono" style="font-size:11.5px;color:var(--muted);">${dayStr}</span>
+              </div>
+            </div>
+            <div class="wk-card-sub">
+              ${indTag}${conceptTags}${resTag}${maTag}${nearTag}${riskWarn}
+            </div>
+            <div class="wk-metrics">
+              <div><span class="k">现价</span><b class="mono">${Number(h.price).toFixed(2)}</b> ${fmtPct(h.chg_pct)}</div>
+              <div><span class="k">触发高</span><b class="mono wk-amber">${Number(h.trigger_high).toFixed(2)}</b><span class="mono" style="font-size:11px;color:var(--muted);">${trigSub}</span></div>
+              <div><span class="k">止损低</span><b class="mono down">${Number(h.stop_low).toFixed(2)}</b><span class="mono" style="font-size:11px;color:var(--muted);"> (-${h.stop_dist_pct}%)</span></div>
+            </div>
+            <div class="wk-canvas-wrap">
+              <canvas class="ab-card-canvas" style="width:100%;display:block;background:#0e131d;border-radius:6px;"></canvas>
+              <button class="wk-zoom-btn" data-ab-zoom="${i}" title="放大查看高清K线与十字星明细">🔍 放大</button>
+            </div>
+          </div>
         `;
       }).join("");
+
+      // 直接渲染每张卡片的 K 线 + 13/55 均量线
+      visible.forEach((h, i) => {
+        const card = grid.querySelector(`.wk-card[data-ab-idx="${i}"]`);
+        if (!card) return;
+        const canvas = card.querySelector(".ab-card-canvas");
+        const meta = {
+          symbol: h.symbol, code: h.code, name: h.name,
+          trigger_high: h.trigger_high, stop_low: h.stop_low, ab_date: h.ab_date,
+          price: h.price, chg_pct: h.chg_pct, stop_dist_pct: h.stop_dist_pct,
+          mode: usePending ? "pending" : "recovered",
+          to_trigger_pct: h.to_trigger_pct, recovery_days: h.recovery_days,
+        };
+        card.querySelector(`[data-ab-zoom="${i}"]`)?.addEventListener("click", () => {
+          if (h.k && h.k.c && h.k.c.length >= 2) abKlineCache[h.symbol] = { ok: true, ...h.k };
+          window.openAbKlineModal(meta);
+        });
+        if (h.k && h.k.c && h.k.c.length >= 2) {
+          abKlineCache[h.symbol] = { ok: true, ...h.k };
+          drawAbKlineCanvas(canvas, h.k, meta, -1, false);
+        } else if (abKlineCache[h.symbol]) {
+          drawAbKlineCanvas(canvas, abKlineCache[h.symbol], meta, -1, false);
+        } else {
+          fetch(`/api/kline/${encodeURIComponent(h.symbol)}?days=100`)
+            .then(r => r.json())
+            .then(d => {
+              if (d && d.ok) {
+                abKlineCache[h.symbol] = d;
+                if (document.body.contains(canvas)) drawAbKlineCanvas(canvas, d, meta, -1, false);
+              }
+            }).catch(() => {});
+        }
+      });
+
+      if (moreWrap) {
+        if (list.length > abPageLimit) {
+          moreWrap.style.display = "block";
+          document.getElementById("scanMoreBtn").textContent = `展开更多（当前显示 ${visible.length} / 共 ${list.length} 只）`;
+        } else {
+          moreWrap.style.display = "none";
+        }
+      }
     }
 
-    /* ---- 异动量收复 K 线 + 13/55 均量线绘图 ---- */
+    /* ---- 异动量收复 K 线 + 13/55 均量线绘图（支持卡片直出小图 & 弹窗高清大图） ---- */
+    let abPageLimit = 30;
     let abKlineState = { meta: null, data: null, geom: null };
     const abKlineCache = {};
 
-    function drawAbKlineCanvas(canvas, data, meta, hoverIdx = -1) {
+    document.getElementById("scanMoreBtn")?.addEventListener("click", () => {
+      abPageLimit += 30;
+      if (latestScan) renderScan(latestScan);
+    });
+
+    function drawAbKlineCanvas(canvas, data, meta, hoverIdx = -1, large = true) {
       const dArr = data.d || [], oArr = data.o || [], hArr = data.h || [], lArr = data.l || [], cArr = data.c || [], vArr = data.v || [];
       const total = cArr.length;
       if (total < 2) return null;
@@ -1372,13 +1400,13 @@
         if (i >= 54) vMa55[i] = s55 / 55;
       }
 
-      const maxBars = 70;
+      const maxBars = large ? 70 : 50;
       const start = Math.max(0, total - maxBars);
       const n = total - start;
 
       const dpr = window.devicePixelRatio || 1;
-      const cssW = canvas.clientWidth || 760;
-      const cssH = 400;
+      const cssW = canvas.clientWidth || (large ? 760 : 320);
+      const cssH = large ? 400 : 196;
       canvas.width = Math.round(cssW * dpr);
       canvas.height = Math.round(cssH * dpr);
       canvas.style.height = cssH + "px";
@@ -1387,9 +1415,9 @@
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, cssW, cssH);
 
-      const padL = 10, padR = 58, padT = 16, padB = 22, gap = 16;
+      const padL = large ? 10 : 6, padR = large ? 58 : 48, padT = large ? 16 : 10, padB = large ? 22 : 6, gap = large ? 16 : 10;
       const plotW = cssW - padL - padR;
-      const volH = 112;
+      const volH = large ? 112 : 56;
       const priceH = cssH - padT - padB - volH - gap;
       const volTopY = padT + priceH + gap;
       const volBaseY = cssH - padB;
@@ -1406,7 +1434,7 @@
         if (vMa13[i] !== null && vMa13[i] > maxV) maxV = vMa13[i];
         if (vMa55[i] !== null && vMa55[i] > maxV) maxV = vMa55[i];
       }
-      const vyOf = (v) => volBaseY - (v / maxV) * (volH - 6);
+      const vyOf = (v) => volBaseY - (v / maxV) * (volH - 4);
 
       // 网格与分隔线
       ctx.strokeStyle = "rgba(139,152,176,0.10)";
@@ -1416,10 +1444,10 @@
         ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + plotW, gy); ctx.stroke();
       }
       ctx.strokeStyle = "rgba(139,152,176,0.22)";
-      ctx.beginPath(); ctx.moveTo(padL, volTopY - 4); ctx.lineTo(padL + plotW, volTopY - 4); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(padL, volTopY - 3); ctx.lineTo(padL + plotW, volTopY - 3); ctx.stroke();
 
       const step = plotW / n;
-      const barW = Math.max(2, Math.min(7.5, step * 0.68));
+      const barW = Math.max(1.5, Math.min(large ? 7.5 : 4.5, step * 0.68));
 
       // 高亮异动量日竖带
       const abDate = String(meta.ab_date || "");
@@ -1429,9 +1457,11 @@
           const cx = padL + (i + 0.5) * step;
           ctx.fillStyle = "rgba(245, 185, 66, 0.14)";
           ctx.fillRect(cx - step * 0.55, padT, step * 1.1, volBaseY - padT);
-          ctx.fillStyle = "#f5b942";
-          ctx.font = "10px Microsoft YaHei, sans-serif";
-          ctx.fillText("异动阴量", Math.max(padL, cx - 20), padT + 10);
+          if (large) {
+            ctx.fillStyle = "#f5b942";
+            ctx.font = "10px Microsoft YaHei, sans-serif";
+            ctx.fillText("异动阴量", Math.max(padL, cx - 20), padT + 10);
+          }
           break;
         }
       }
@@ -1460,7 +1490,7 @@
       // 主图叠加 EXPMA(7) 浅蓝曲线
       ctx.save();
       ctx.strokeStyle = "rgba(144, 202, 249, 0.9)";
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = large ? 1.5 : 1.15;
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const cx = padL + (i + 0.5) * step;
@@ -1474,7 +1504,7 @@
       const drawVolLine = (arr, color) => {
         ctx.save();
         ctx.strokeStyle = color;
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = large ? 1.6 : 1.2;
         ctx.beginPath();
         let started = false;
         for (let i = 0; i < n; i++) {
@@ -1491,13 +1521,11 @@
       drawVolLine(vMa55, "#b388ff");
 
       // 副图图例
-      ctx.font = "11px Microsoft YaHei, sans-serif";
-      ctx.fillStyle = "#8b98b0";
-      ctx.fillText("成交量", padL + 4, volTopY + 10);
+      ctx.font = large ? "11px Microsoft YaHei, sans-serif" : "9.5px Microsoft YaHei, sans-serif";
       ctx.fillStyle = "#f5b942";
-      ctx.fillText("— MA13", padL + 48, volTopY + 10);
+      ctx.fillText("MA13", padL + 2, volTopY + (large ? 10 : 8));
       ctx.fillStyle = "#b388ff";
-      ctx.fillText("— MA55", padL + 104, volTopY + 10);
+      ctx.fillText("MA55", padL + (large ? 44 : 34), volTopY + (large ? 10 : 8));
 
       // 异动量最高价(黄虚线)与最低价(绿虚线)
       const drawHLine = (price, color, label) => {
@@ -1505,25 +1533,27 @@
         const y = Math.max(padT + 4, Math.min(padT + priceH - 4, yOf(price)));
         ctx.save();
         ctx.strokeStyle = color;
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = large ? 1.4 : 1.15;
         ctx.setLineDash([4, 3]);
         ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
         ctx.restore();
         ctx.fillStyle = color;
-        ctx.fillRect(padL + plotW + 2, y - 8, padR - 4, 15);
+        ctx.fillRect(padL + plotW + 2, y - 7, padR - 4, 14);
         ctx.fillStyle = "#0b0e14";
-        ctx.font = "bold 10px Consolas, monospace";
+        ctx.font = "bold 9.5px Consolas, monospace";
         ctx.textBaseline = "middle";
-        ctx.fillText(Number(price).toFixed(2), padL + plotW + 5, y);
-        ctx.fillStyle = color;
-        ctx.font = "11px Microsoft YaHei, sans-serif";
-        ctx.fillText(label, padL + 4, y - 8);
+        ctx.fillText(Number(price).toFixed(2), padL + plotW + 4, y);
+        if (large && label) {
+          ctx.fillStyle = color;
+          ctx.font = "11px Microsoft YaHei, sans-serif";
+          ctx.fillText(label, padL + 4, y - 8);
+        }
       };
       drawHLine(meta.stop_low, "#26a69a", "硬止损(异动低)");
       drawHLine(meta.trigger_high, "#f5b942", "触发预警(异动高)");
 
-      // 悬停十字星
-      if (hoverIdx >= 0 && hoverIdx < n) {
+      // 悬停十字星（大图）
+      if (large && hoverIdx >= 0 && hoverIdx < n) {
         const hx = padL + (hoverIdx + 0.5) * step;
         const hy = Math.max(padT, Math.min(padT + priceH, yOf(cArr[start + hoverIdx])));
         ctx.save();
@@ -1537,14 +1567,16 @@
         ctx.restore();
       }
 
-      // 底部日期刻度
-      ctx.fillStyle = "#8b98b0";
-      ctx.font = "10px Consolas, monospace";
-      ctx.textBaseline = "alphabetic";
-      [0, Math.floor(n / 3), Math.floor((n * 2) / 3), n - 1].forEach(ti => {
-        const tx = padL + (ti + 0.5) * step;
-        ctx.fillText((dArr[start + ti] || "").slice(5), Math.max(padL, tx - 16), cssH - 6);
-      });
+      // 底部日期刻度（大图）
+      if (large) {
+        ctx.fillStyle = "#8b98b0";
+        ctx.font = "10px Consolas, monospace";
+        ctx.textBaseline = "alphabetic";
+        [0, Math.floor(n / 3), Math.floor((n * 2) / 3), n - 1].forEach(ti => {
+          const tx = padL + (ti + 0.5) * step;
+          ctx.fillText((dArr[start + ti] || "").slice(5), Math.max(padL, tx - 16), cssH - 6);
+        });
+      }
 
       return { padL, step, start, n, vMa13, vMa55, exp7 };
     }
@@ -1751,7 +1783,7 @@
       document.getElementById("customBox").classList.toggle("show", mode === "custom");
       if (mode === "custom") return;
 
-      document.getElementById("scanBody").innerHTML = `<tr><td colspan="5" class="empty">正在扫描...</td></tr>`;
+      document.getElementById("scanCardGrid").innerHTML = `<div class="empty" style="grid-column:1/-1;">正在扫描...</div>`;
       const res = await fetch(`/api/scan?mode=${mode}`);
       const s = await res.json();
       latestScan = s;
@@ -1937,7 +1969,7 @@
     document.getElementById("btnCustomScan").addEventListener("click", async () => {
       const txt = document.getElementById("customInput").value.trim();
       if (!txt) return showToast("请先输入至少一个 6 位股票或 ETF 代码");
-      document.getElementById("scanBody").innerHTML = `<tr><td colspan="5" class="empty">正在扫描自定义代码...</td></tr>`;
+      document.getElementById("scanCardGrid").innerHTML = `<div class="empty" style="grid-column:1/-1;">正在扫描自定义代码...</div>`;
       const res = await fetch("/api/scan/custom", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
