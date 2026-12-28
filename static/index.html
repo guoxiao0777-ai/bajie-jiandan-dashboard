@@ -806,7 +806,7 @@
         <div class="subbox">
           <div class="label-sm">
             <span>两市合并成交额</span>
-            <span class="mono">标尺：1.7万亿 / 2.1万亿 / 2.5万亿</span>
+            <span class="mono">标尺：1.15地量 / 1.7警戒 / 2.1攻击 / 2.5压力</span>
           </div>
           <div class="big-num">
             <span id="totalAmt">--</span>
@@ -816,12 +816,14 @@
           <div class="gauge-wrap">
             <div class="gauge-track">
               <div class="gauge-fill" id="amtFill" style="width:0%;background:var(--amber);"></div>
+              <div class="gauge-mark" style="left:38.33%;background:#38bdf8;" title="1.15万亿 地量观察区（仅看技术修复非反转）"></div>
               <div class="gauge-mark" style="left:56.67%;" title="1.7万亿 缩量警戒线"></div>
               <div class="gauge-mark" style="left:70%;" title="2.1万亿 放量攻击线"></div>
               <div class="gauge-mark" style="left:83.33%;" title="2.5万亿 压力线"></div>
             </div>
             <div class="gauge-labels">
               <span style="left:0%;transform:none;">0</span>
+              <span style="left:38.33%;color:#38bdf8;">1.15地量</span>
               <span style="left:56.67%;color:var(--green);">1.7警戒</span>
               <span style="left:70%;color:var(--amber);">2.1攻击</span>
               <span style="left:83.33%;color:var(--red);">2.5压力</span>
@@ -1345,8 +1347,12 @@
 
       const light = wk ? wk.light : "未知";
       const cooldown = wk ? Boolean(wk.cooldown) : false;
+      const volGround = amt !== null && amt <= 1.25;
       const volLow = amt !== null && amt < 1.7;
       const volStrong = amt !== null && amt >= 2.1;
+      const groundTag = volGround
+        ? " · 接近1.15万亿地量区（仅看超跌修复非反转）"
+        : "";
 
       let levelCls = "level-caution";
       let advice = "";
@@ -1354,17 +1360,17 @@
 
       if (cooldown) {
         levelCls = "level-stop";
-        advice = "🧭 今日唯一仓位建议：⛔ 禁开新仓（持仓上限 ≤30% / 最多3只，只减不加）";
-        detail = `依据：🔴 大盘${light} + 暴跌敏感期（一票否决）｜ 两市成交 ${amtStr}${volLow ? "（缩量）" : ""}`;
+        advice = "🧭 今日唯一仓位建议：⛔ 禁开新仓 · 🍵 喝茶防守，静待带量收复防守点（持仓 ≤30% 只减不加）";
+        detail = `依据：🔴 大盘${light} + 暴跌敏感期（一票否决）｜ 两市成交 ${amtStr}${volLow ? "（缩量警戒）" : ""}${groundTag}`;
       } else if (light === "红灯") {
         levelCls = "level-stop";
-        advice = "🧭 今日唯一仓位建议：≤ 30%（最多3只 · 防守为主，绝不逆势补仓）";
-        detail = `依据：🔴 大盘红灯（趋势偏空，一票否决）｜ 两市成交 ${amtStr}${volLow ? "（缩量警戒）" : ""}`;
+        advice = "🧭 今日唯一仓位建议：≤ 30% · 🍵 喝茶防守，静待带量收复防守点（绝不逆势补仓）";
+        detail = `依据：🔴 大盘红灯（趋势偏空，一票否决）｜ 两市成交 ${amtStr}${volLow ? "（缩量警戒）" : ""}${groundTag}`;
       } else if (light === "黄灯") {
         if (volLow) {
           levelCls = "level-caution";
           advice = "🧭 今日唯一仓位建议：≤ 25%（最多2~3只 · 缩量打对折，只低吸不追突破）";
-          detail = `依据：🟡 大盘黄灯（上限50%）× 两市缩量 ${amtStr}（<1.7万亿打对折）`;
+          detail = `依据：🟡 大盘黄灯（上限50%）× 两市缩量 ${amtStr}（<1.7万亿打对折${groundTag}）`;
         } else {
           levelCls = "level-caution";
           advice = "🧭 今日唯一仓位建议：≤ 50%（最多5只 · 正常轮动，尾盘确认出手）";
@@ -1410,7 +1416,7 @@
         `请用 bajie-jiandan Skill 帮我复核今日（${m.trade_date}）盘面与候选计划：`,
         "",
         "### 一、大盘量能总开关",
-        `- 两市成交额：**${m.total_amount_wan_yi} 万亿**（警戒线 1.7 / 攻击线 2.1 / 压力线 2.5）`,
+        `- 两市成交额：**${m.total_amount_wan_yi} 万亿**（地量 1.15 / 警戒线 1.7 / 攻击线 2.1 / 压力线 2.5）`,
         `- 13/55 均量线：**${m13.status}**（量/MA13=${m13.vol_ratio_13}x，量/MA55=${m13.vol_ratio_55}x）`,
         `- 全 A 涨跌家数：上涨 ${b.up} / 下跌 ${b.down} / 涨停 ${b.limit_up} / 跌停 ${b.limit_down}（活跃度 ${b.activity}）`,
         `- 面板状态：**${m.regime.label}**`,

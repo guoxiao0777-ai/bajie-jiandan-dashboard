@@ -311,10 +311,14 @@ def get_market_switch(force: bool = False) -> Dict[str, Any]:
         regime_level = "neutral"
         regime_label = "震荡控仓区间"
         regime_hint = "成交额位于 1.7–2.1 万亿震荡带，轻仓试错（≤30%），严控节奏不追高。"
+    elif total_amount_wan_yi <= 1.25:
+        regime_level = "warning"
+        regime_label = "地量观察·喝茶防守"
+        regime_hint = "成交额逼近 1.15 万亿地量区（仅看超跌技术修复非反转），未带量收复防守点前空仓喝茶，严禁追高。"
     else:
         regime_level = "warning"
         regime_label = "缩量警戒防守"
-        regime_hint = "成交额跌破 1.7 万亿警戒线，哑铃举不动，优先减仓/空仓，只看超跌坑内快速收复。"
+        regime_hint = "成交额跌破 1.7 万亿警戒线，哑铃举不动，优先减仓/空仓喝茶，静待带量收复防守点。"
 
     indices = []
     for sym, label in [
@@ -339,7 +343,7 @@ def get_market_switch(force: bool = False) -> Dict[str, Any]:
         "trade_date": trade_date,
         "stat_time": stat_time,
         "total_amount_wan_yi": total_amount_wan_yi,
-        "thresholds": {"warning": 1.7, "attack": 2.1, "pressure": 2.5},
+        "thresholds": {"ground": 1.15, "warning": 1.7, "attack": 2.1, "pressure": 2.5},
         "ma13_55": {
             "status": ma13_status,
             "vol_above_13": vol_above_13,
@@ -935,7 +939,7 @@ def build_skill_brief(market: Dict[str, Any], etf: Dict[str, Any], scan: Dict[st
         f"请用 `bajie-jiandan` Skill 帮我复核今日（{market['trade_date']}）盘面与候选计划：",
         "",
         "### 一、大盘量能总开关",
-        f"- 两市成交额：**{market['total_amount_wan_yi']} 万亿**（警戒线 1.7 / 攻击线 2.1 / 压力线 2.5）",
+        f"- 两市成交额：**{market['total_amount_wan_yi']} 万亿**（地量 1.15 / 警戒线 1.7 / 攻击线 2.1 / 压力线 2.5）",
         f"- 13/55 均量线：**{m13['status']}**（量/MA13={m13['vol_ratio_13']}，量/MA55={m13['vol_ratio_55']}）",
         f"- 全 A 涨跌家数：上涨 {b['up']} / 下跌 {b['down']} / 涨停 {b['limit_up']} / 跌停 {b['limit_down']}（活跃度 {b['activity']}）",
         f"- 面板状态：**{market['regime']['label']}**",
