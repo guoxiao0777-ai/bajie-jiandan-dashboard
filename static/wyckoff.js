@@ -369,14 +369,16 @@
     const item = getEffectiveItem(rawItem);
     const trigEl = cardEl.querySelector("[data-f='trigger']");
     const distEl = cardEl.querySelector("[data-f='dist']");
+    const loEl = cardEl.querySelector("[data-f='box_lo']");
     const buyEl = cardEl.querySelector("[data-f='buy1']");
     const barFill = cardEl.querySelector("[data-f='range-fill']");
     const btnOk = cardEl.querySelector("[data-act='confirm']");
 
     if (trigEl) trigEl.textContent = item.trigger.toFixed(2);
+    if (loEl) loEl.textContent = `下沿 ${item.box_lo.toFixed(2)}`;
     if (distEl) {
       const sign = item.to_trigger_pct >= 0 ? "+" : "";
-      distEl.textContent = `${sign}${item.to_trigger_pct}%`;
+      distEl.textContent = `(${sign}${item.to_trigger_pct}%)`;
       distEl.className = "mono " + (item.to_trigger_pct <= 0 ? "up" : item.to_trigger_pct <= 5 ? "wk-amber" : "");
     }
     if (buyEl) buyEl.textContent = `买点① 放量收上 ${item.trigger.toFixed(2)}`;
@@ -387,7 +389,7 @@
     if (btnOk) {
       if (item._edited) {
         btnOk.className = "btn wk-btn-edited";
-        btnOk.textContent = `✏️ 已调上沿 ${item.trigger.toFixed(2)}（已入定版）`;
+        btnOk.textContent = `✏️ 已调线 ${item.trigger.toFixed(2)}/${item.box_lo.toFixed(2)}（已入定版）`;
       } else if (item._confirmed) {
         btnOk.className = "btn wk-btn-confirmed";
         btnOk.textContent = `✅ 已定版无误`;
@@ -399,7 +401,7 @@
   }
 
   function bindCanvasDrag(canvas, cardEl, rawItem) {
-    let dragging = false;
+    let draggingType = null; // "trigger" | "box_lo" | null
     let geom = drawKlineCanvas(canvas, getEffectiveItem(rawItem));
 
     const getY = (e) => {
@@ -408,13 +410,20 @@
       return clientY - rect.top;
     };
 
+    const pickTarget = (y, cur, tol) => {
+      const dTrig = cur.trigger > 0 ? Math.abs(y - geom.yOf(cur.trigger)) : Infinity;
+      const dLo = cur.box_lo > 0 ? Math.abs(y - geom.yOf(cur.box_lo)) : Infinity;
+      if (dTrig > tol && dLo > tol) return null;
+      return dTrig <= dLo ? "trigger" : "box_lo";
+    };
+
     const onStart = (e) => {
       if (!geom) return;
       const cur = getEffectiveItem(rawItem);
       const y = getY(e);
-      const trigY = geom.yOf(cur.trigger);
-      if (Math.abs(y - trigY) <= 18) {
-        dragging = true;
+      const target = pickTarget(y, cur, 18);
+      if (target) {
+        draggingType = target;
         canvas.style.cursor = "ns-resize";
         e.preventDefault();
       }
@@ -423,22 +432,31 @@
     const onMove = (e) => {
       if (!geom) return;
       const y = getY(e);
-      if (!dragging) {
-        const cur = getEffectiveItem(rawItem);
-        canvas.style.cursor = Math.abs(y - geom.yOf(cur.trigger)) <= 14 ? "ns-resize" : "default";
+      const cur = getEffectiveItem(rawItem);
+      if (!draggingType) {
+        canvas.style.cursor = pickTarget(y, cur, 14) ? "ns-resize" : "default";
         return;
       }
       e.preventDefault();
       const clampedY = Math.max(geom.padT + 4, Math.min(geom.padT + geom.priceH - 4, y));
-      const newTrig = Number(Math.max(0.01, geom.pOf(clampedY)).toFixed(2));
-      const prev = wkOverrides[rawItem.code] || { box_lo: rawItem.box_lo };
+      const rawPrice = Number(Math.max(0.01, geom.pOf(clampedY)).toFixed(2));
+      const prev = wkOverrides[rawItem.code] || { trigger: rawItem.trigger, box_lo: rawItem.box_lo };
+      let nextTrig = prev.trigger || rawItem.trigger;
+      let nextLo = prev.box_lo || rawItem.box_lo;
+
+      if (draggingType === "trigger") {
+        nextTrig = Number(Math.max(nextLo + 0.01, rawPrice).toFixed(2));
+      } else if (draggingType === "box_lo") {
+        nextLo = Number(Math.max(0.01, Math.min(nextTrig - 0.01, rawPrice)).toFixed(2));
+      }
+
       wkOverrides[rawItem.code] = {
         ...prev,
         name: rawItem.name,
         code: rawItem.code,
         ts_code: rawItem.ts_code,
-        trigger: newTrig,
-        box_lo: prev.box_lo || rawItem.box_lo,
+        trigger: nextTrig,
+        box_lo: nextLo,
         verified: true,
         edited: true,
       };
@@ -450,11 +468,17 @@
     };
 
     const onEnd = () => {
-      if (dragging) {
-        dragging = false;
+      if (draggingType) {
+        const doneType = draggingType;
+        draggingType = null;
         canvas.style.cursor = "default";
         updateFilterCounts();
-        toast(`${rawItem.name} 触发价已更新为 ${getEffectiveItem(rawItem).trigger.toFixed(2)}（已自动防丢保存）`);
+        const cur = getEffectiveItem(rawItem);
+        if (doneType === "trigger") {
+          toast(`${rawItem.name} 上沿触发价已更新为 ${cur.trigger.toFixed(2)}（已自动防丢保存）`);
+        } else {
+          toast(`${rawItem.name} 箱体下沿已更新为 ${cur.box_lo.toFixed(2)}（已自动防丢保存）`);
+        }
       }
     };
 
@@ -501,7 +525,7 @@
 
       const btnCls = item._edited ? "btn wk-btn-edited" : item._confirmed ? "btn wk-btn-confirmed" : "btn";
       const btnTxt = item._edited
-        ? `✏️ 已调上沿 ${item.trigger.toFixed(2)}（已入定版）`
+        ? `✏️ 已调线 ${item.trigger.toFixed(2)}/${item.box_lo.toFixed(2)}（已入定版）`
         : item._confirmed
         ? `✅ 已定版无误`
         : `✅ 箱体无误 · 加入定版`;
@@ -540,7 +564,7 @@
           </div>
 
           <div class="wk-range-wrap">
-            <span class="mono" style="color:var(--green);font-size:11px;">下沿 ${item.box_lo.toFixed(2)}</span>
+            <span class="mono" style="color:var(--green);font-size:11px;" data-f="box_lo">下沿 ${item.box_lo.toFixed(2)}</span>
             <div class="wk-range-bar"><div class="wk-range-fill" data-f="range-fill" style="width:${barPct}%;"></div></div>
             <span class="mono" style="color:var(--amber);font-size:11px;" data-f="buy1">买点① 放量收上 ${item.trigger.toFixed(2)}</span>
           </div>
