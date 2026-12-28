@@ -1052,8 +1052,21 @@
     </div>
   </div>
 
+  <!-- 异动量收复 K 线 + 13/55均量线 弹窗 -->
+  <div id="abKlineModal" class="wk-modal">
+    <div class="wk-modal-box">
+      <div class="card-head">
+        <div class="card-title" id="abKlineTitle">异动量 K 线图</div>
+        <button class="btn" id="abKlineClose">关闭 ✕</button>
+      </div>
+      <div class="hint" id="abKlineHud" style="margin-bottom:6px;font-family:var(--mono);font-size:12px;">💡 浅蓝线=EXPMA(7) · 黄虚线=异动量最高价(触发) · 绿虚线=异动量最低价(止损) · 下方金线=MA13均量 / 紫线=MA55均量</div>
+      <canvas id="abKlineCanvas" style="width:100%;display:block;background:#0e131d;border-radius:8px;margin-bottom:10px;"></canvas>
+      <div class="hint" id="abKlineFoot" style="font-family:var(--mono);font-size:12px;"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
-  <script src="/static/wyckoff.js?v=8"></script>
+  <script src="/static/wyckoff.js?v=9"></script>
 
   <script>
     let currentMode = "all";
@@ -1291,10 +1304,11 @@
           const riskWarn = h.stop_dist_pct > 8 ? ` <span class="tag tag-warn">&gt;8%</span>` : "";
           const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
           const dayTxt = h.days_since === 0 ? "今日" : `${h.days_since}日前`;
+          const kBtn = `<button class="btn" style="padding:1px 7px;font-size:11px;margin-left:6px;" onclick='window.openAbKlineModal(${JSON.stringify({symbol:h.symbol,code:h.code,name:h.name,trigger_high:h.trigger_high,stop_low:h.stop_low,ab_date:h.ab_date,price:h.price,chg_pct:h.chg_pct,mode:"pending",to_trigger_pct:h.to_trigger_pct,stop_dist_pct:h.stop_dist_pct})})'>📊 K线</button>`;
           return `
             <tr>
               <td style="white-space:normal;line-height:1.7;">
-                <div><b style="font-size:13.5px;">${h.name}</b><span class="code-badge">${h.code}</span>${mvTag}${posTag}</div>
+                <div><b style="font-size:13.5px;">${h.name}</b><span class="code-badge">${h.code}</span>${mvTag}${posTag}${kBtn}</div>
                 <div style="margin-top:2px;">${indTag}${conceptTags}${resTag}${maTag}${nearTag}</div>
               </td>
               <td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td>
@@ -1315,10 +1329,11 @@
         const maTag = h.above_ma20 === true ? ` <span class="tag tag-bull">MA20上</span>` : "";
         const posTag = h.pos60 !== undefined ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">位${h.pos60}%</span>` : "";
         const mvTag = h.float_mv_yi > 0 ? `<span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">${Math.round(h.float_mv_yi)}亿</span>` : "";
+        const kBtn = `<button class="btn" style="padding:1px 7px;font-size:11px;margin-left:6px;" onclick='window.openAbKlineModal(${JSON.stringify({symbol:h.symbol,code:h.code,name:h.name,trigger_high:h.trigger_high,stop_low:h.stop_low,ab_date:h.ab_date,price:h.price,chg_pct:h.chg_pct,mode:"recovered",recovery_days:h.recovery_days,stop_dist_pct:h.stop_dist_pct})})'>📊 K线</button>`;
         return `
           <tr>
             <td style="white-space:normal;line-height:1.7;">
-              <div><b style="font-size:13.5px;">${h.name}</b><span class="code-badge">${h.code}</span>${mvTag}${posTag}</div>
+              <div><b style="font-size:13.5px;">${h.name}</b><span class="code-badge">${h.code}</span>${mvTag}${posTag}${kBtn}</div>
               <div style="margin-top:2px;">${indTag}${conceptTags}${resTag}${maTag}</div>
             </td>
             <td class="r mono">${Number(h.price).toFixed(2)} ${fmtPct(h.chg_pct)}</td>
@@ -1329,6 +1344,270 @@
         `;
       }).join("");
     }
+
+    /* ---- 异动量收复 K 线 + 13/55 均量线绘图 ---- */
+    let abKlineState = { meta: null, data: null, geom: null };
+    const abKlineCache = {};
+
+    function drawAbKlineCanvas(canvas, data, meta, hoverIdx = -1) {
+      const dArr = data.d || [], oArr = data.o || [], hArr = data.h || [], lArr = data.l || [], cArr = data.c || [], vArr = data.v || [];
+      const total = cArr.length;
+      if (total < 2) return null;
+
+      // 预计算全序列 EXPMA(7)、MA13均量、MA55均量，保证可视窗口曲线完整
+      const exp7 = new Array(total).fill(0);
+      const alpha7 = 2 / (7 + 1);
+      exp7[0] = cArr[0];
+      for (let i = 1; i < total; i++) exp7[i] = alpha7 * cArr[i] + (1 - alpha7) * exp7[i - 1];
+
+      const vMa13 = new Array(total).fill(null);
+      const vMa55 = new Array(total).fill(null);
+      let s13 = 0, s55 = 0;
+      for (let i = 0; i < total; i++) {
+        s13 += vArr[i];
+        if (i >= 13) s13 -= vArr[i - 13];
+        if (i >= 12) vMa13[i] = s13 / 13;
+        s55 += vArr[i];
+        if (i >= 55) s55 -= vArr[i - 55];
+        if (i >= 54) vMa55[i] = s55 / 55;
+      }
+
+      const maxBars = 70;
+      const start = Math.max(0, total - maxBars);
+      const n = total - start;
+
+      const dpr = window.devicePixelRatio || 1;
+      const cssW = canvas.clientWidth || 760;
+      const cssH = 400;
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+      canvas.style.height = cssH + "px";
+
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      const padL = 10, padR = 58, padT = 16, padB = 22, gap = 16;
+      const plotW = cssW - padL - padR;
+      const volH = 112;
+      const priceH = cssH - padT - padB - volH - gap;
+      const volTopY = padT + priceH + gap;
+      const volBaseY = cssH - padB;
+
+      let minP = Math.min(...lArr.slice(start), meta.stop_low || Infinity);
+      let maxP = Math.max(...hArr.slice(start), meta.trigger_high || -Infinity);
+      const padP = (maxP - minP) * 0.08 || 0.5;
+      minP = Math.max(0.01, minP - padP);
+      maxP = maxP + padP;
+      const yOf = (p) => padT + (maxP - p) / (maxP - minP) * priceH;
+
+      let maxV = Math.max(...vArr.slice(start), 1);
+      for (let i = start; i < total; i++) {
+        if (vMa13[i] !== null && vMa13[i] > maxV) maxV = vMa13[i];
+        if (vMa55[i] !== null && vMa55[i] > maxV) maxV = vMa55[i];
+      }
+      const vyOf = (v) => volBaseY - (v / maxV) * (volH - 6);
+
+      // 网格与分隔线
+      ctx.strokeStyle = "rgba(139,152,176,0.10)";
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 3; i++) {
+        const gy = padT + (priceH / 3) * i;
+        ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + plotW, gy); ctx.stroke();
+      }
+      ctx.strokeStyle = "rgba(139,152,176,0.22)";
+      ctx.beginPath(); ctx.moveTo(padL, volTopY - 4); ctx.lineTo(padL + plotW, volTopY - 4); ctx.stroke();
+
+      const step = plotW / n;
+      const barW = Math.max(2, Math.min(7.5, step * 0.68));
+
+      // 高亮异动量日竖带
+      const abDate = String(meta.ab_date || "");
+      for (let i = 0; i < n; i++) {
+        const idx = start + i;
+        if (abDate && (dArr[idx] === abDate || dArr[idx].endsWith(abDate.slice(-5)))) {
+          const cx = padL + (i + 0.5) * step;
+          ctx.fillStyle = "rgba(245, 185, 66, 0.14)";
+          ctx.fillRect(cx - step * 0.55, padT, step * 1.1, volBaseY - padT);
+          ctx.fillStyle = "#f5b942";
+          ctx.font = "10px Microsoft YaHei, sans-serif";
+          ctx.fillText("异动阴量", Math.max(padL, cx - 20), padT + 10);
+          break;
+        }
+      }
+
+      // 绘制 K 线与成交量柱
+      for (let i = 0; i < n; i++) {
+        const idx = start + i;
+        const o = oArr[idx], c = cArr[idx], h = hArr[idx], l = lArr[idx], v = vArr[idx];
+        const up = c >= o;
+        const col = up ? "#ef5350" : "#26a69a";
+        const cx = padL + (i + 0.5) * step;
+
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(cx, yOf(h)); ctx.lineTo(cx, yOf(l)); ctx.stroke();
+
+        const yO = yOf(o), yC = yOf(c);
+        ctx.fillStyle = col;
+        ctx.fillRect(cx - barW / 2, Math.min(yO, yC), barW, Math.max(1.2, Math.abs(yC - yO)));
+
+        const vy = vyOf(v);
+        ctx.fillStyle = up ? "rgba(239,83,80,0.48)" : "rgba(38,166,154,0.48)";
+        ctx.fillRect(cx - barW / 2, vy, barW, Math.max(1, volBaseY - vy));
+      }
+
+      // 主图叠加 EXPMA(7) 浅蓝曲线
+      ctx.save();
+      ctx.strokeStyle = "rgba(144, 202, 249, 0.9)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const cx = padL + (i + 0.5) * step;
+        const cy = Math.max(padT, Math.min(padT + priceH, yOf(exp7[start + i])));
+        if (i === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // 副图叠加 13日均量线(金) & 55日均量线(紫)
+      const drawVolLine = (arr, color) => {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i < n; i++) {
+          const val = arr[start + i];
+          if (val === null) continue;
+          const cx = padL + (i + 0.5) * step;
+          const cy = Math.max(volTopY, Math.min(volBaseY, vyOf(val)));
+          if (!started) { ctx.moveTo(cx, cy); started = true; } else ctx.lineTo(cx, cy);
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+      drawVolLine(vMa13, "#f5b942");
+      drawVolLine(vMa55, "#b388ff");
+
+      // 副图图例
+      ctx.font = "11px Microsoft YaHei, sans-serif";
+      ctx.fillStyle = "#8b98b0";
+      ctx.fillText("成交量", padL + 4, volTopY + 10);
+      ctx.fillStyle = "#f5b942";
+      ctx.fillText("— MA13", padL + 48, volTopY + 10);
+      ctx.fillStyle = "#b388ff";
+      ctx.fillText("— MA55", padL + 104, volTopY + 10);
+
+      // 异动量最高价(黄虚线)与最低价(绿虚线)
+      const drawHLine = (price, color, label) => {
+        if (!price || price <= 0) return;
+        const y = Math.max(padT + 4, Math.min(padT + priceH - 4, yOf(price)));
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = color;
+        ctx.fillRect(padL + plotW + 2, y - 8, padR - 4, 15);
+        ctx.fillStyle = "#0b0e14";
+        ctx.font = "bold 10px Consolas, monospace";
+        ctx.textBaseline = "middle";
+        ctx.fillText(Number(price).toFixed(2), padL + plotW + 5, y);
+        ctx.fillStyle = color;
+        ctx.font = "11px Microsoft YaHei, sans-serif";
+        ctx.fillText(label, padL + 4, y - 8);
+      };
+      drawHLine(meta.stop_low, "#26a69a", "硬止损(异动低)");
+      drawHLine(meta.trigger_high, "#f5b942", "触发预警(异动高)");
+
+      // 悬停十字星
+      if (hoverIdx >= 0 && hoverIdx < n) {
+        const hx = padL + (hoverIdx + 0.5) * step;
+        const hy = Math.max(padT, Math.min(padT + priceH, yOf(cArr[start + hoverIdx])));
+        ctx.save();
+        ctx.strokeStyle = "rgba(230,237,247,0.45)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, padT); ctx.lineTo(hx, volBaseY);
+        ctx.moveTo(padL, hy); ctx.lineTo(padL + plotW, hy);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 底部日期刻度
+      ctx.fillStyle = "#8b98b0";
+      ctx.font = "10px Consolas, monospace";
+      ctx.textBaseline = "alphabetic";
+      [0, Math.floor(n / 3), Math.floor((n * 2) / 3), n - 1].forEach(ti => {
+        const tx = padL + (ti + 0.5) * step;
+        ctx.fillText((dArr[start + ti] || "").slice(5), Math.max(padL, tx - 16), cssH - 6);
+      });
+
+      return { padL, step, start, n, vMa13, vMa55, exp7 };
+    }
+
+    window.openAbKlineModal = async function (meta) {
+      const modal = document.getElementById("abKlineModal");
+      const titleEl = document.getElementById("abKlineTitle");
+      const hudEl = document.getElementById("abKlineHud");
+      const footEl = document.getElementById("abKlineFoot");
+      const canvas = document.getElementById("abKlineCanvas");
+      titleEl.textContent = `${meta.name} (${meta.code}) · 异动量收复 K 线与 13/55 均量线`;
+      hudEl.textContent = "⏳ 正在加载 K 线与 13/55 均量线...";
+      footEl.textContent = `异动量日: ${meta.ab_date} | 预警触发高: ${Number(meta.trigger_high).toFixed(2)} | 硬止损低: ${Number(meta.stop_low).toFixed(2)} (-${meta.stop_dist_pct}%)`;
+      abKlineState = { meta, data: null, geom: null };
+      modal.classList.add("show");
+
+      try {
+        let data = abKlineCache[meta.symbol];
+        if (!data) {
+          const r = await fetch(`/api/kline/${encodeURIComponent(meta.symbol)}?days=120`);
+          data = await r.json();
+          if (data && data.ok) abKlineCache[meta.symbol] = data;
+        }
+        if (!data || !data.ok) {
+          hudEl.textContent = "❌ K线加载失败，请稍后重试";
+          return;
+        }
+        abKlineState.data = data;
+        hudEl.textContent = "💡 浅蓝=EXPMA(7) · 黄虚线=触发高 · 绿虚线=硬止损低 · 副图金线=MA13均量 / 紫线=MA55均量（移动鼠标看明细）";
+        requestAnimationFrame(() => {
+          abKlineState.geom = drawAbKlineCanvas(canvas, data, meta);
+        });
+      } catch {
+        hudEl.textContent = "❌ K线加载异常";
+      }
+    };
+
+    (function bindAbKlineEvents() {
+      const modal = document.getElementById("abKlineModal");
+      const canvas = document.getElementById("abKlineCanvas");
+      document.getElementById("abKlineClose")?.addEventListener("click", () => modal.classList.remove("show"));
+      modal?.addEventListener("click", (e) => { if (e.target === modal) modal.classList.remove("show"); });
+      canvas?.addEventListener("mousemove", (e) => {
+        const { meta, data, geom } = abKlineState;
+        if (!meta || !data || !geom) return;
+        const rect = canvas.getBoundingClientRect();
+        const hi = Math.floor((e.clientX - rect.left - geom.padL) / geom.step);
+        if (hi < 0 || hi >= geom.n) return;
+        drawAbKlineCanvas(canvas, data, meta, hi);
+        const idx = geom.start + hi;
+        const o = data.o[idx], h = data.h[idx], l = data.l[idx], c = data.c[idx], v = data.v[idx], dt = data.d[idx];
+        const prevC = idx > 0 ? data.c[idx - 1] : o;
+        const pct = prevC > 0 ? ((c / prevC - 1) * 100).toFixed(2) : "0.00";
+        const m13 = geom.vMa13[idx] !== null ? Math.round(geom.vMa13[idx]) : "--";
+        const m55 = geom.vMa55[idx] !== null ? Math.round(geom.vMa55[idx]) : "--";
+        document.getElementById("abKlineHud").textContent =
+          `📅 ${dt} | 开 ${o} 高 ${h} 低 ${l} 收 ${c} (${Number(pct) >= 0 ? "+" : ""}${pct}%) | 量 ${Math.round(v)} | MA13 ${m13} / MA55 ${m55}`;
+      });
+      canvas?.addEventListener("mouseleave", () => {
+        const { meta, data } = abKlineState;
+        if (meta && data) drawAbKlineCanvas(canvas, data, meta, -1);
+      });
+    })();
 
     let latestMarket = null, latestEtf = null, latestScan = null;
     let latestWkMarket = null;

@@ -20,8 +20,10 @@ from pydantic import BaseModel
 
 from engine import (
     build_skill_brief,
+    fetch_tx_kline,
     get_etf_radar,
     get_market_switch,
+    normalize_symbol,
     scan_abnormal_recovery,
     start_full_scan_async,
 )
@@ -162,6 +164,26 @@ def api_scan_custom(req: CustomScanRequest):
     tokens = [t for t in re.split(r"[\s,，;；\n\r]+", req.codes_text.strip()) if t]
     scan = scan_abnormal_recovery(mode="custom", custom_codes=tokens, force=True)
     return JSONResponse(scan)
+
+
+@app.get("/api/kline/{symbol}")
+def api_kline(symbol: str, days: int = Query(120, ge=30, le=200)):
+    sym = normalize_symbol(symbol) or symbol.strip().lower()
+    df = fetch_tx_kline(sym, days=days, allow_cache=True)
+    if df is None or len(df) < 5:
+        return JSONResponse({"ok": False, "error": "K线获取失败"}, status_code=404)
+    return JSONResponse(
+        {
+            "ok": True,
+            "symbol": sym,
+            "d": [str(x) for x in df["date"].tolist()],
+            "o": [round(float(x), 3) for x in df["open"].tolist()],
+            "h": [round(float(x), 3) for x in df["high"].tolist()],
+            "l": [round(float(x), 3) for x in df["low"].tolist()],
+            "c": [round(float(x), 3) for x in df["close"].tolist()],
+            "v": [round(float(x), 1) for x in df["volume"].tolist()],
+        }
+    )
 
 
 @app.get("/api/wyckoff")
