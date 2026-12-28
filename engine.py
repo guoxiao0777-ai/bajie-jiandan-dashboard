@@ -236,6 +236,96 @@ def calc_expma(series: pd.Series, span: int) -> pd.Series:
     return series.ewm(span=span, adjust=False).mean()
 
 
+_ALL_A_CODES_FILE = Path(__file__).resolve().parent / "all_a_codes.json"
+
+
+def _fetch_breadth_from_tx() -> Tuple[int, int, int, int, int, str]:
+    """兜底数据源：直接用腾讯 qt.gtimg.cn 批量拉取 all_a_codes.json 实时统计全A涨跌家数（海外 Render 稳定直连）"""
+    if not _ALL_A_CODES_FILE.exists():
+        return 0, 0, 0, 0, 0, ""
+    try:
+        codes = json.loads(_ALL_A_CODES_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return 0, 0, 0, 0, 0, ""
+
+    syms: List[str] = []
+    for raw in codes:
+        s = str(raw).strip().lower()
+        if s.startswith(("sh", "sz", "bj")) and len(s) == 8:
+            syms.append(s)
+        elif len(s) == 6 and s.isdigit():
+            if s.startswith(("5", "6", "9")) and not s.startswith("92"):
+                syms.append(f"sh{s}")
+            elif s.startswith(("0", "1", "2", "3")):
+                syms.append(f"sz{s}")
+            elif s.startswith(("4", "8", "92")):
+                syms.append(f"bj{s}")
+
+    if not syms:
+        return 0, 0, 0, 0, 0, ""
+
+    batches = [syms[i : i + 80] for i in range(0, len(syms), 80)]
+
+    def _batch(b: List[str]) -> Tuple[int, int, int, int, int]:
+        u = d = f = lu = ld = 0
+        url = "https://qt.gtimg.cn/q=" + ",".join(b)
+        try:
+            req = urllib.request.Request(url, headers=HEADERS)
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                text = resp.read().decode("gbk", errors="ignore")
+            for line in text.strip().splitlines():
+                if "=" not in line:
+                    continue
+                rhs = line.split("=", 1)[1].strip('"; ')
+                parts = rhs.split("~")
+                if len(parts) < 38:
+                    continue
+                try:
+                    p = float(parts[3]) if parts[3] else 0.0
+                    pc = float(parts[4]) if parts[4] else 0.0
+                    chg = float(parts[32]) if parts[32] else 0.0
+                except ValueError:
+                    continue
+                if p <= 0 or pc <= 0:
+                    continue
+                if chg > 0:
+                    u += 1
+                elif chg < 0:
+                    d += 1
+                else:
+                    f += 1
+                code = parts[2]
+                name = parts[1].upper()
+                if "ST" in name:
+                    thr = 4.9
+                elif code.startswith(("30", "68")):
+                    thr = 19.8
+                elif code.startswith(("4", "8", "92")):
+                    thr = 29.8
+                else:
+                    thr = 9.85
+                if chg >= thr:
+                    lu += 1
+                elif chg <= -thr:
+                    ld += 1
+        except Exception:
+            pass
+        return u, d, f, lu, ld
+
+    up = down = flat = lup = ldn = 0
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        for u, d, f, lu, ld in ex.map(_batch, batches):
+            up += u
+            down += d
+            flat += f
+            lup += lu
+            ldn += ld
+
+    tot = up + down + flat
+    act = f"{up / tot * 100:.1f}%" if tot > 0 else ""
+    return up, down, flat, lup, ldn, act
+
+
 def get_market_switch(force: bool = False) -> Dict[str, Any]:
     if not force:
         cached = _cache_get("market_switch")
@@ -288,20 +378,21 @@ def get_market_switch(force: bool = False) -> Dict[str, Any]:
             else:
                 ma13_status = "均量线缠绕震荡"
 
-    up_cnt, down_cnt, flat_cnt, limit_up, limit_down, activity = 0, 0, 0, 0, 0, ""
+    up_cnt, down_cnt, flat_cnt, limit_up, limit_down, activity = _fetch_breadth_from_tx()
     stat_time = trade_date
-    try:
-        df_legu = ak.stock_market_activity_legu()
-        kv = dict(zip(df_legu["item"], df_legu["value"]))
-        up_cnt = int(float(kv.get("上涨", 0)))
-        down_cnt = int(float(kv.get("下跌", 0)))
-        flat_cnt = int(float(kv.get("平盘", 0)))
-        limit_up = int(float(kv.get("涨停", 0)))
-        limit_down = int(float(kv.get("跌停", 0)))
-        activity = str(kv.get("活跃度", ""))
-        stat_time = str(kv.get("统计日期", trade_date))
-    except Exception:
-        pass
+    if up_cnt + down_cnt + flat_cnt == 0:
+        try:
+            df_legu = ak.stock_market_activity_legu()
+            kv = dict(zip(df_legu["item"], df_legu["value"]))
+            up_cnt = int(float(kv.get("上涨", 0)))
+            down_cnt = int(float(kv.get("下跌", 0)))
+            flat_cnt = int(float(kv.get("平盘", 0)))
+            limit_up = int(float(kv.get("涨停", 0)))
+            limit_down = int(float(kv.get("跌停", 0)))
+            activity = str(kv.get("活跃度", ""))
+            stat_time = str(kv.get("统计日期", trade_date))
+        except Exception:
+            pass
 
     if total_amount_wan_yi >= 2.1 and vol_above_13:
         regime_level = "attack"
