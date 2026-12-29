@@ -23,9 +23,11 @@ from engine import (
     fetch_tx_kline,
     get_etf_radar,
     get_market_switch,
+    get_pullback_scan,
     normalize_symbol,
     scan_abnormal_recovery,
     start_full_scan_async,
+    start_pullback_scan_async,
 )
 from wyckoff_engine import (
     get_wyckoff_dashboard,
@@ -55,12 +57,13 @@ def _trigger_all_daily_refresh(force: bool = True) -> dict:
     threading.Thread(target=get_market_switch, args=(force,), daemon=True).start()
     threading.Thread(target=get_etf_radar, args=(0.5, force), daemon=True).start()
     start_full_scan_async(force=force)
+    start_pullback_scan_async(force=force)
     start_wyckoff_refresh_async(force=force)
     start_wyckoff_full_scan_async(force=force)
     return {
         "ok": True,
         "triggered_at_bj": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S"),
-        "tasks": ["market_switch", "etf_radar", "bajie_full_a_scan", "wyckoff_167_refresh", "wyckoff_full_a_scan"],
+        "tasks": ["market_switch", "etf_radar", "bajie_full_a_scan", "pullback_scan", "wyckoff_167_refresh", "wyckoff_full_a_scan"],
     }
 
 
@@ -164,6 +167,17 @@ def api_scan_custom(req: CustomScanRequest):
     tokens = [t for t in re.split(r"[\s,，;；\n\r]+", req.codes_text.strip()) if t]
     scan = scan_abnormal_recovery(mode="custom", custom_codes=tokens, force=True)
     return JSONResponse(scan)
+
+
+@app.get("/api/pullback")
+def api_pullback(
+    start: bool = Query(True, description="是否自动触发扫描"),
+    force: bool = Query(False, description="是否强制重扫"),
+):
+    cur = get_pullback_scan()
+    if force or (start and cur["status"] == "idle"):
+        return JSONResponse(start_pullback_scan_async(force=force))
+    return JSONResponse(cur)
 
 
 @app.get("/api/kline/{symbol}")

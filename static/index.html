@@ -737,6 +737,7 @@
       <div class="main-nav">
         <button class="main-nav-btn active" id="navBajie">📊 八姐·异动收复</button>
         <button class="main-nav-btn" id="navWyckoff">📦 威科夫·箱体突破 <span class="nav-pill" id="navWkFocusCnt">--</span></button>
+        <button class="main-nav-btn" id="navPullback">🎯 温和堆量·缩量低吸 <span class="nav-pill" id="navPbCnt">--</span></button>
       </div>
       <div class="actions">
         <button class="btn primary" id="btnCopyBrief">复制盘面摘要（喂给 Skill）</button>
@@ -1006,6 +1007,45 @@
         </div>
       </section>
     </div><!-- /viewWyckoff -->
+
+    <!-- ==================== 视图三：个人交割单盈利模型（温和堆量 · 缩量低吸） ==================== -->
+    <div id="viewPullback" style="display:none;">
+      <section class="card">
+        <div class="card-head">
+          <div class="card-title"><span class="num">★</span> 温和堆量 · 回调缩量平台低吸（基于交割单盈利基因定制）</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="btn primary" id="btnPbRescan">🔄 立即重扫全A</button>
+            <button class="btn" id="btnPbExportTHS">⬇ 导出同花顺(.txt)</button>
+          </div>
+        </div>
+
+        <div class="subbox" style="margin-bottom:12px;border-left:3px solid var(--amber);">
+          <div style="font-size:12.5px;font-weight:600;margin-bottom:4px;color:var(--amber);">📌 你的实盘盈利 5 条铁律（101 笔交割单回测提炼）</div>
+          <div class="hint" style="line-height:1.8;">
+            ① <b>温和堆量</b>：<code>MA13均量 &gt; MA55均量</code>，近10日有 1.5~6.5 倍温和阳量且阳量占优 &nbsp;｜&nbsp;
+            ② <b>缩量低吸</b>：当日量缩至前5日最大量的 <b>25%–78%</b>，不追大阳 &nbsp;｜&nbsp;
+            ③ <b>中低位平台</b>：60日位置 <b>≤60%</b>、20日振幅 ≤38%、止损 ≤10% &nbsp;｜&nbsp;
+            ④ <b>出手时段</b>：尽量 <b>尾盘 14:00–14:50</b> 确认不破支撑再买 &nbsp;｜&nbsp;
+            ⑤ <b style="color:var(--red);">头号禁令：买完跌了绝不补仓！</b>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button class="tab mb-active" id="btnPbElite">🔥 精选Top30</button>
+            <button class="tab" id="btnPbMainboard">🛡️ 只看主板10cm</button>
+            <button class="tab" id="btnPbRestoreHidden" style="display:none;">↩ 恢复已剔除(<span id="pbHiddenCnt">0</span>)</button>
+          </div>
+          <span class="hint" id="pbSummary">点击「🎯 温和堆量·缩量低吸」后自动全A扫描...</span>
+        </div>
+
+        <div id="pbHotIndustries" style="display:none;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;"></div>
+
+        <div id="pbCardGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px;">
+          <div class="empty" style="grid-column:1/-1;">正在准备全A温和堆量·缩量低吸扫描...</div>
+        </div>
+      </section>
+    </div><!-- /viewPullback -->
   </div>
 
   <!-- 威科夫 K 线放大弹窗 -->
@@ -1991,9 +2031,210 @@
       if (activeMainView === "wyckoff") {
         window.WyckoffApp.load(true);
         showToast("正在强制刷新威科夫实时行情...");
+      } else if (activeMainView === "pullback") {
+        loadPullback(true);
+        showToast("正在强制重扫全A温和堆量·缩量低吸...");
       } else {
         loadDashboard(true);
       }
+    });
+
+    /* ---- 个人交割单盈利模型：温和堆量·缩量低吸 ---- */
+    let latestPullback = null;
+    let pbPollTimer = null;
+    let pbEliteOnly = true;
+    let pbMainboardOnly = false;
+    let pbIndustryFilter = "";
+    const PB_HIDDEN_KEY = "pb_hidden_codes_v1";
+    let pbHidden = (() => { try { return JSON.parse(localStorage.getItem(PB_HIDDEN_KEY) || "{}"); } catch { return {}; } })();
+    function savePbHidden() { try { localStorage.setItem(PB_HIDDEN_KEY, JSON.stringify(pbHidden)); } catch {} }
+
+    window.setPbIndustry = function (ind) {
+      pbIndustryFilter = (pbIndustryFilter === ind) ? "" : ind;
+      if (latestPullback) renderPullback(latestPullback);
+    };
+
+    function getFilteredPullback(ignoreInd = false) {
+      const raw = (latestPullback && latestPullback.hits) ? latestPullback.hits : [];
+      let list = raw.filter(x => !pbHidden[x.code]);
+      if (pbMainboardOnly) list = list.filter(x => isMainboard10cm(x.code));
+      if (!ignoreInd && pbIndustryFilter) list = list.filter(x => x.industry === pbIndustryFilter);
+      if (pbEliteOnly) list = list.slice(0, 30);
+      return list;
+    }
+
+    function renderPullback(data) {
+      const grid = document.getElementById("pbCardGrid");
+      const sumEl = document.getElementById("pbSummary");
+      const navBadge = document.getElementById("navPbCnt");
+      const rawHits = data.hits || [];
+      const list = getFilteredPullback(false);
+      if (navBadge) navBadge.textContent = rawHits.filter(x => !pbHidden[x.code]).length;
+
+      const hidCnt = Object.keys(pbHidden).length;
+      const btnRestore = document.getElementById("btnPbRestoreHidden");
+      if (btnRestore) {
+        btnRestore.style.display = hidCnt > 0 ? "inline-block" : "none";
+        document.getElementById("pbHiddenCnt").textContent = hidCnt;
+      }
+
+      if (data.status === "running") {
+        sumEl.textContent = `⏳ 全A扫描中 ${data.scanned_count}/${data.total_eligible || "?"} (${data.progress_pct || 0}%) · 已命中 ${rawHits.length} 只`;
+      } else {
+        sumEl.textContent = `✅ 已扫描 ${data.scanned_count} 只活跃股 · 命中 ${rawHits.length} 只 · 当前展示 ${list.length} 只（按实盘盈利基因综合评分排序）`;
+      }
+
+      // 热点行业聚合条
+      const baseForInd = getFilteredPullback(true);
+      const indMap = {};
+      baseForInd.forEach(x => { if (x.industry) indMap[x.industry] = (indMap[x.industry] || 0) + 1; });
+      const topInds = Object.entries(indMap).sort((a, b) => b[1] - a[1]).slice(0, 8);
+      const hotBar = document.getElementById("pbHotIndustries");
+      if (hotBar) {
+        if (topInds.length) {
+          hotBar.style.display = "flex";
+          hotBar.innerHTML = `<span class="hint" style="font-size:11.5px;">🔥 热点聚集：</span>` +
+            (pbIndustryFilter ? `<button class="tab" style="padding:2px 8px;font-size:11.5px;" onclick="window.setPbIndustry('')">全部 ✕</button>` : "") +
+            topInds.map(([ind, cnt]) => {
+              const res = isStrongSectorResonance(ind);
+              const act = pbIndustryFilter === ind ? " active" : "";
+              return `<button class="tab${act}" style="padding:2px 8px;font-size:11.5px;" onclick="window.setPbIndustry('${ind}')">${res ? "🔥" : ""}${ind}(${cnt})</button>`;
+            }).join("");
+        } else {
+          hotBar.style.display = "none";
+        }
+      }
+
+      if (!list.length) {
+        grid.innerHTML = data.status === "running"
+          ? `<div class="empty" style="grid-column:1/-1;">正在全A扫描温和堆量 + 回调缩量低吸标的（约 25–45 秒），命中标的将实时出现...</div>`
+          : `<div class="empty" style="grid-column:1/-1;">当前筛选条件下暂无命中标的（宁缺毋滥）。</div>`;
+        return;
+      }
+
+      grid.innerHTML = list.map((h, i) => {
+        const resTag = isStrongSectorResonance(h.industry) ? `<span class="tag tag-golden">🔥共振</span>` : "";
+        const indTag = h.industry ? `<span class="tag tag-weak" style="font-weight:500;">${h.industry}</span>` : "";
+        const conceptTags = (h.concepts || []).slice(0, 2).map(c => `<span class="tag tag-concept">${c}</span>`).join("");
+        const maTag = h.above_ma20 ? `<span class="tag tag-bull">MA20上</span>` : `<span class="tag tag-weak">MA20下${h.bias_ma20}%</span>`;
+        const mvTag = h.float_mv_yi > 0 ? `<span class="wk-mv">${Math.round(h.float_mv_yi)}亿</span>` : "";
+        return `
+          <div class="wk-card" data-pb-idx="${i}">
+            <div class="wk-card-top">
+              <div>
+                <b class="wk-name">${h.name}</b><span class="code-badge">${h.code}</span>${mvTag}
+                <span class="mono" style="color:var(--muted);font-size:11px;margin-left:4px;">位${h.pos60}%</span>
+              </div>
+              <div style="display:flex;gap:4px;align-items:center;">
+                <span class="tag tag-golden">缩至${h.shrink_pct}%</span>
+                <span class="tag tag-bull">${h.score}分</span>
+              </div>
+            </div>
+            <div class="wk-card-sub">
+              ${indTag}${conceptTags}${resTag}${maTag}
+              <span class="mono" style="color:var(--muted);font-size:11px;">阳/阴 ${h.bull_vol_ratio} · 13/55=${h.vol_ma_ratio}x · 20日振${h.amp20}%</span>
+            </div>
+            <div class="wk-metrics">
+              <div><span class="k">现价</span><b class="mono">${Number(h.price).toFixed(2)}</b> ${fmtPct(h.chg_pct)}</div>
+              <div><span class="k">平台压</span><b class="mono wk-amber">${Number(h.trigger_high).toFixed(2)}</b><span class="mono" style="font-size:11px;color:var(--muted);"> (+${h.to_trigger_pct}%)</span></div>
+              <div><span class="k">防守低</span><b class="mono down">${Number(h.stop_low).toFixed(2)}</b><span class="mono" style="font-size:11px;color:var(--muted);"> (-${h.stop_dist_pct}%)</span></div>
+            </div>
+            <div class="wk-canvas-wrap">
+              <canvas class="pb-card-canvas" style="width:100%;display:block;background:#0e131d;border-radius:6px;"></canvas>
+              <button class="wk-zoom-btn" data-pb-zoom="${i}" title="放大查看高清K线与13/55均量线十字星">🔍 放大</button>
+            </div>
+            <div class="wk-card-foot">
+              <button class="btn" data-pb-hold="${i}">⭐ 持仓</button>
+              <button class="btn" data-pb-hide="${i}" style="color:var(--muted);">🗑️ 剔除</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      list.forEach((h, i) => {
+        const card = grid.querySelector(`.wk-card[data-pb-idx="${i}"]`);
+        if (!card) return;
+        const canvas = card.querySelector(".pb-card-canvas");
+        const meta = {
+          symbol: h.symbol, code: h.code, name: h.name,
+          trigger_high: h.trigger_high, stop_low: h.stop_low, ab_date: h.ab_date,
+          price: h.price, chg_pct: h.chg_pct, stop_dist_pct: h.stop_dist_pct,
+        };
+        if (h.k && h.k.c && h.k.c.length >= 2) {
+          abKlineCache[h.symbol] = { ok: true, ...h.k };
+          drawAbKlineCanvas(canvas, h.k, meta, -1, false);
+        }
+        card.querySelector(`[data-pb-zoom="${i}"]`)?.addEventListener("click", () => {
+          window.openAbKlineModal(meta);
+        });
+        card.querySelector(`[data-pb-hold="${i}"]`)?.addEventListener("click", () => {
+          if (typeof window.prefillCloudHolding === "function") {
+            window.prefillCloudHolding(h.code, h.price, h.stop_low);
+          }
+        });
+        card.querySelector(`[data-pb-hide="${i}"]`)?.addEventListener("click", () => {
+          pbHidden[h.code] = true;
+          savePbHidden();
+          renderPullback(latestPullback);
+          showToast(`已剔除 ${h.name}(${h.code})`);
+        });
+      });
+    }
+
+    async function loadPullback(force = false) {
+      try {
+        const r = await fetch(`/api/pullback?start=true&force=${force}`);
+        latestPullback = await r.json();
+        renderPullback(latestPullback);
+        if (latestPullback.status === "running") {
+          if (!pbPollTimer) {
+            pbPollTimer = setTimeout(() => {
+              pbPollTimer = null;
+              loadPullback(false);
+            }, 2500);
+          }
+        } else if (pbPollTimer) {
+          clearTimeout(pbPollTimer);
+          pbPollTimer = null;
+        }
+      } catch {
+        document.getElementById("pbCardGrid").innerHTML = `<div class="empty" style="grid-column:1/-1;">加载失败，请点击重扫重试。</div>`;
+      }
+    }
+
+    document.getElementById("btnPbElite")?.addEventListener("click", () => {
+      pbEliteOnly = !pbEliteOnly;
+      document.getElementById("btnPbElite").classList.toggle("mb-active", pbEliteOnly);
+      if (latestPullback) renderPullback(latestPullback);
+    });
+    document.getElementById("btnPbMainboard")?.addEventListener("click", () => {
+      pbMainboardOnly = !pbMainboardOnly;
+      document.getElementById("btnPbMainboard").classList.toggle("mb-active", pbMainboardOnly);
+      if (latestPullback) renderPullback(latestPullback);
+    });
+    document.getElementById("btnPbRestoreHidden")?.addEventListener("click", () => {
+      pbHidden = {};
+      savePbHidden();
+      if (latestPullback) renderPullback(latestPullback);
+      showToast("已恢复全部剔除的标的");
+    });
+    document.getElementById("btnPbRescan")?.addEventListener("click", () => {
+      showToast("已启动全A温和堆量·缩量低吸重新扫描...");
+      loadPullback(true);
+    });
+    document.getElementById("btnPbExportTHS")?.addEventListener("click", () => {
+      const list = getFilteredPullback(false);
+      if (!list.length) return showToast("当前列表暂无可导出标的");
+      const codes = list.map(x => x.code);
+      const blob = new Blob([codes.join("\r\n") + "\r\n"], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const dt = (latestMarket && latestMarket.trade_date) ? latestMarket.trade_date : new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `温和堆量缩量低吸_${dt}.txt`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${codes.length} 只代码，同花顺可直接导入！`);
     });
 
     let activeMainView = "bajie";
@@ -2001,14 +2242,24 @@
       activeMainView = view;
       document.getElementById("viewBajie").style.display = view === "bajie" ? "block" : "none";
       document.getElementById("viewWyckoff").style.display = view === "wyckoff" ? "block" : "none";
+      document.getElementById("viewPullback").style.display = view === "pullback" ? "block" : "none";
       document.getElementById("navBajie").classList.toggle("active", view === "bajie");
       document.getElementById("navWyckoff").classList.toggle("active", view === "wyckoff");
+      document.getElementById("navPullback").classList.toggle("active", view === "pullback");
       if (view === "wyckoff" && !window.WyckoffApp.isLoaded()) {
         window.WyckoffApp.load(false);
+      }
+      if (view === "pullback") {
+        if (!latestPullback || latestPullback.status === "idle") {
+          loadPullback(false);
+        } else {
+          renderPullback(latestPullback);
+        }
       }
     }
     document.getElementById("navBajie").addEventListener("click", () => switchMainView("bajie"));
     document.getElementById("navWyckoff").addEventListener("click", () => switchMainView("wyckoff"));
+    document.getElementById("navPullback").addEventListener("click", () => switchMainView("pullback"));
 
     document.getElementById("btnCopyBrief").addEventListener("click", async () => {
       if (!lastSkillBrief) return showToast("数据尚未加载完成");

@@ -1065,3 +1065,250 @@ def build_skill_brief(market: Dict[str, Any], etf: Dict[str, Any], scan: Dict[st
                 f"- {h['name']}({h['code']}) | 现价 {h['price']} | {h['recovery_days']}日收复 | 触发位 {h['trigger_high']} | 硬止损(异动量低点) {h['stop_low']} (距止损 -{h['stop_dist_pct']}%)"
             )
     return "\n".join(lines)
+
+
+# =====================================================================
+# 个人交割单盈利模型：温和堆量（MA13>MA55）+ 回调缩量（3~7.8成）+ 中低位平台（60日位<=60%）
+# =====================================================================
+_PULLBACK_LOCK = threading.Lock()
+_PULLBACK_STATE: Dict[str, Any] = {
+    "status": "idle",  # idle | running | done
+    "started_at": 0.0,
+    "finished_at": 0.0,
+    "updated_at": "",
+    "total_eligible": 0,
+    "scanned_count": 0,
+    "progress_pct": 0,
+    "hits": [],
+}
+
+
+def _analyze_pullback_pattern(df: pd.DataFrame, live_quote: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if df is None or len(df) < 62:
+        return None
+    sub = df.tail(100).reset_index(drop=True)
+    closes = sub["close"].astype(float).to_numpy()
+    opens = sub["open"].astype(float).to_numpy()
+    highs = sub["high"].astype(float).to_numpy()
+    lows = sub["low"].astype(float).to_numpy()
+    vols = sub["volume"].astype(float).to_numpy()
+    n = len(closes)
+
+    c0 = float(live_quote.get("price") or closes[-1])
+    chg0 = float(live_quote.get("chg_pct") or 0.0)
+    if c0 <= 0:
+        return None
+
+    # 1. 当日不能追大阳，也不能暴跌破位
+    if not (-6.5 <= chg0 <= 2.8):
+        return None
+
+    # 近3日累计涨幅 <= 5%（处于回调/横盘段，非连续大涨末端）
+    if n >= 5 and closes[-4] > 0:
+        ret_3d = (closes[-1] / closes[-4] - 1.0) * 100.0
+        if ret_3d > 5.0:
+            return None
+
+    # 2. 13/55 均量线多头（前期温和堆量）
+    ma13_v = float(np.mean(vols[-13:]))
+    ma55_v = float(np.mean(vols[-55:]))
+    if ma55_v <= 0 or ma13_v <= ma55_v:
+        return None
+    vol_ma_ratio = round(ma13_v / ma55_v, 2)
+
+    # 近10日（不含今日）有温和放量阳线，且阳量占优
+    pre10_up = [vols[i] for i in range(n - 11, n - 1) if closes[i] >= opens[i]]
+    pre10_dn = [vols[i] for i in range(n - 11, n - 1) if closes[i] < opens[i]]
+    if not pre10_up:
+        return None
+    max_up_to_ma55 = float(max(pre10_up)) / ma55_v
+    if not (1.45 <= max_up_to_ma55 <= 6.5):
+        return None
+    avg_up = float(np.mean(pre10_up))
+    avg_dn = float(np.mean(pre10_dn)) if pre10_dn else avg_up * 0.8
+    bull_vol_ratio = round(avg_up / avg_dn, 2) if avg_dn > 0 else 1.5
+    if bull_vol_ratio < 1.05:
+        return None
+
+    # 3. 回调缩量（今日量 / 前5日最大量 在 0.25 ~ 0.78 之间）
+    pre5_max_v = float(np.max(vols[-6:-1])) if n >= 6 else float(vols[-1])
+    if pre5_max_v <= 0:
+        return None
+    shrink_ratio = round(float(vols[-1]) / pre5_max_v, 2)
+    if not (0.25 <= shrink_ratio <= 0.78):
+        return None
+
+    # 4. 平台结构 & 60日中低位
+    hi20, lo20 = float(np.max(highs[-20:])), float(np.min(lows[-20:]))
+    hi60, lo60 = float(np.max(highs[-60:])), float(np.min(lows[-60:]))
+    if lo20 <= 0 or hi60 <= lo60:
+        return None
+    amp20 = round((hi20 - lo20) / lo20 * 100.0, 1)
+    if amp20 > 38.0:
+        return None
+    pos60 = int(round((c0 - lo60) / (hi60 - lo60) * 100.0))
+    pos60 = max(0, min(100, pos60))
+    if pos60 > 60:
+        return None
+
+    ma20 = float(np.mean(closes[-20:]))
+    bias_ma20 = round((c0 / ma20 - 1.0) * 100.0, 2) if ma20 > 0 else 0.0
+    if not (-8.0 <= bias_ma20 <= 8.0):
+        return None
+
+    # 平台防守低点（近20日低点）与平台压力上沿（近20日高点）
+    stop_low = round(lo20, 2)
+    box_high = round(hi20, 2)
+    stop_dist_pct = round((c0 - stop_low) / c0 * 100.0, 2) if c0 > 0 else 99.0
+    to_high_pct = round((box_high - c0) / c0 * 100.0, 2) if c0 > 0 else 0.0
+    if stop_dist_pct < 0.0 or stop_dist_pct > 10.0:
+        return None
+
+    # 综合打分（对齐交割单大赚基因）
+    score = 50.0
+    if pos60 <= 35:
+        score += 18.0
+    elif pos60 <= 50:
+        score += 10.0
+    if 0.42 <= shrink_ratio <= 0.70:
+        score += 14.0
+    else:
+        score += 6.0
+    if bull_vol_ratio >= 1.35:
+        score += 10.0
+    elif bull_vol_ratio >= 1.15:
+        score += 6.0
+    if amp20 <= 24.0:
+        score += 8.0
+    if stop_dist_pct <= 6.0:
+        score += 6.0
+    if c0 >= ma20:
+        score += 4.0
+
+    # 标注前5日最大量日（方便在K线图上高亮“前期堆量柱”）
+    pre5_rel = int(np.argmax(vols[-6:-1]))
+    peak_date = str(sub["date"].iloc[n - 6 + pre5_rel])
+
+    return {
+        "price": round(c0, 2),
+        "chg_pct": round(chg0, 2),
+        "shrink_ratio": shrink_ratio,
+        "shrink_pct": int(round(shrink_ratio * 100)),
+        "vol_ma_ratio": vol_ma_ratio,
+        "max_up_to_ma55": round(max_up_to_ma55, 2),
+        "bull_vol_ratio": bull_vol_ratio,
+        "amp20": amp20,
+        "pos60": pos60,
+        "bias_ma20": bias_ma20,
+        "above_ma20": bool(c0 >= ma20),
+        "trigger_high": box_high,
+        "to_trigger_pct": to_high_pct,
+        "stop_low": stop_low,
+        "stop_dist_pct": stop_dist_pct,
+        "ab_date": peak_date,
+        "score": round(score, 1),
+        "k": _compact_kline(sub, 100),
+    }
+
+
+def _run_pullback_scan_worker() -> None:
+    try:
+        all_syms = _get_all_a_symbols()
+        quotes = fetch_tx_quotes(all_syms)
+        valid = [
+            q for q in quotes.values()
+            if _is_stock_eligible(q)
+            and float(q.get("amount_yi") or 0.0) >= 0.8
+            and "银行" not in str(q.get("name", ""))
+        ]
+        valid.sort(key=lambda x: x.get("amount_yi", 0.0), reverse=True)
+        eligible_syms = [x["symbol"] for x in valid]
+        total_el = len(eligible_syms)
+        with _PULLBACK_LOCK:
+            _PULLBACK_STATE["total_eligible"] = total_el
+            _PULLBACK_STATE["scanned_count"] = 0
+            _PULLBACK_STATE["progress_pct"] = 0
+            _PULLBACK_STATE["hits"] = []
+
+        def _worker(sym: str) -> Optional[Dict[str, Any]]:
+            q = quotes.get(sym)
+            if not q or q["price"] <= 0:
+                return None
+            df = fetch_tx_kline(sym, 100)
+            if df is None:
+                return None
+            hit = _analyze_pullback_pattern(df, q)
+            if not hit:
+                return None
+            return {
+                "symbol": sym,
+                "code": q["code"],
+                "name": q["name"],
+                "industry": get_stock_industry(q["code"]),
+                "concepts": get_stock_concepts(q["code"]),
+                "amount_yi": q["amount_yi"],
+                "float_mv_yi": q.get("float_mv_yi", 0.0),
+                **hit,
+            }
+
+        scanned = 0
+        hits_acc: List[Dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=16) as ex:
+            futs = [ex.submit(_worker, s) for s in eligible_syms]
+            for f in as_completed(futs):
+                scanned += 1
+                res = None
+                try:
+                    res = f.result()
+                except Exception:
+                    pass
+                if res:
+                    hits_acc.append(res)
+                if scanned % 40 == 0 or scanned == total_el:
+                    hits_sorted = sorted(hits_acc, key=lambda x: (-x["score"], x["pos60"], -x["amount_yi"]))
+                    with _PULLBACK_LOCK:
+                        _PULLBACK_STATE["scanned_count"] = scanned
+                        _PULLBACK_STATE["progress_pct"] = int(scanned * 100 / max(1, total_el))
+                        _PULLBACK_STATE["hits"] = hits_sorted[:80]
+
+        with _PULLBACK_LOCK:
+            _PULLBACK_STATE["status"] = "done"
+            _PULLBACK_STATE["finished_at"] = time.time()
+            _PULLBACK_STATE["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            _PULLBACK_STATE["progress_pct"] = 100
+    except Exception:
+        with _PULLBACK_LOCK:
+            _PULLBACK_STATE["status"] = "done"
+            _PULLBACK_STATE["finished_at"] = time.time()
+
+
+def get_pullback_scan() -> Dict[str, Any]:
+    with _PULLBACK_LOCK:
+        hits_copy = list(_PULLBACK_STATE["hits"])
+        return {
+            "status": _PULLBACK_STATE["status"],
+            "updated_at": _PULLBACK_STATE["updated_at"],
+            "total_eligible": _PULLBACK_STATE["total_eligible"],
+            "scanned_count": _PULLBACK_STATE["scanned_count"],
+            "progress_pct": _PULLBACK_STATE["progress_pct"],
+            "hit_count": len(hits_copy),
+            "hits": hits_copy,
+        }
+
+
+def start_pullback_scan_async(force: bool = False) -> Dict[str, Any]:
+    now = time.time()
+    need_start = False
+    with _PULLBACK_LOCK:
+        st = _PULLBACK_STATE["status"]
+        fresh = st == "done" and (now - _PULLBACK_STATE["finished_at"]) < FULL_SCAN_TTL_SEC
+        if st != "running" and (force or not fresh):
+            _PULLBACK_STATE["status"] = "running"
+            _PULLBACK_STATE["started_at"] = now
+            _PULLBACK_STATE["scanned_count"] = 0
+            _PULLBACK_STATE["progress_pct"] = 0
+            _PULLBACK_STATE["hits"] = []
+            need_start = True
+    if need_start:
+        threading.Thread(target=_run_pullback_scan_worker, daemon=True).start()
+    return get_pullback_scan()
