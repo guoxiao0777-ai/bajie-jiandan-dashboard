@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -21,6 +22,7 @@ from pydantic import BaseModel
 from engine import (
     build_skill_brief,
     fetch_tx_kline,
+    fetch_tx_quotes,
     get_etf_radar,
     get_market_switch,
     get_pullback_scan,
@@ -113,6 +115,141 @@ class HoldingUpsertRequest(BaseModel):
 
 class HoldingSyncRequest(BaseModel):
     items: List[dict]
+
+
+class PaperSyncRequest(BaseModel):
+    ledger: dict
+
+
+_PAPER_LOCK = threading.Lock()
+_PAPER_LOCAL_FILE = BASE_DIR.parent / "paper_trading" / "ledger.json"
+_PAPER_REPO_FILE = BASE_DIR / "paper_ledger.json"
+_PAPER_MEM: Optional[dict] = None
+
+
+def _load_paper_ledger() -> dict:
+    global _PAPER_MEM
+    with _PAPER_LOCK:
+        if _PAPER_LOCAL_FILE.exists():
+            try:
+                _PAPER_MEM = json.loads(_PAPER_LOCAL_FILE.read_text(encoding="utf-8"))
+                return dict(_PAPER_MEM)
+            except Exception:
+                pass
+        if _PAPER_MEM is not None:
+            return dict(_PAPER_MEM)
+        if _PAPER_REPO_FILE.exists():
+            try:
+                _PAPER_MEM = json.loads(_PAPER_REPO_FILE.read_text(encoding="utf-8"))
+                return dict(_PAPER_MEM)
+            except Exception:
+                pass
+        return {
+            "account_name": "AI双核虚拟模拟盘（八姐煎蛋 × 威科夫）",
+            "initial_capital": 100000.0,
+            "cash": 100000.0,
+            "consecutive_losses": 0,
+            "holdings": [],
+            "closed_trades": [],
+            "equity_curve": [],
+            "journal_logs": [],
+        }
+
+
+def _build_paper_live() -> dict:
+    ledger = _load_paper_ledger()
+    holdings = ledger.get("holdings", [])
+    syms = [normalize_symbol(h["code"]) for h in holdings if normalize_symbol(h.get("code", ""))]
+    quotes = fetch_tx_quotes(syms) if syms else {}
+
+    mv_total = 0.0
+    holdings_live = []
+    for h in holdings:
+        sym = normalize_symbol(h.get("code", ""))
+        q = quotes.get(sym, {}) if sym else {}
+        px = float(q.get("price") or h.get("buy_price") or 0)
+        shares = int(h.get("shares") or 0)
+        mv = px * shares
+        mv_total += mv
+        bp = float(h.get("buy_price") or 0)
+        sp = float(h.get("stop_price") or 0)
+        pnl_pct = round((px / bp - 1.0) * 100.0, 2) if bp > 0 else 0.0
+        pnl_amt = round((px - bp) * shares, 2)
+        to_stop = round((px - sp) / px * 100.0, 2) if (px > 0 and sp > 0) else None
+        holdings_live.append(
+            {
+                **h,
+                "live_price": round(px, 3),
+                "chg_pct": round(float(q.get("chg_pct") or 0), 2),
+                "market_value": round(mv, 2),
+                "pnl_pct": pnl_pct,
+                "pnl_amt": pnl_amt,
+                "to_stop_pct": to_stop,
+            }
+        )
+
+    cash = float(ledger.get("cash") or 0)
+    init_cap = float(ledger.get("initial_capital") or 100000.0)
+    total_eq = round(cash + mv_total, 2)
+    ret_pct = round((total_eq / init_cap - 1.0) * 100.0, 2) if init_cap > 0 else 0.0
+    pos_pct = round(mv_total / total_eq * 100.0, 1) if total_eq > 0 else 0.0
+
+    # 分策略战绩对比统计
+    buckets = ["威科夫箱体", "八姐异动收复", "温和堆量低吸"]
+    stats = {b: {"strategy": b, "holding": 0, "closed": 0, "wins": 0, "pnl": 0.0, "rets": []} for b in buckets}
+
+    def _bucket_of(st: str) -> str:
+        for b in buckets:
+            if b in st or st in b:
+                return b
+        if "堆量" in st or "缩量" in st:
+            return "温和堆量低吸"
+        if "威科夫" in st or "箱体" in st:
+            return "威科夫箱体"
+        return "八姐异动收复"
+
+    for h in holdings_live:
+        stats[_bucket_of(str(h.get("strategy", "")))]["holding"] += 1
+    for t in ledger.get("closed_trades", []):
+        s = stats[_bucket_of(str(t.get("strategy", "")))]
+        s["closed"] += 1
+        if float(t.get("pnl") or 0) > 0:
+            s["wins"] += 1
+        s["pnl"] = round(s["pnl"] + float(t.get("pnl") or 0), 2)
+        s["rets"].append(float(t.get("ret_pct") or 0))
+
+    strategy_stats = []
+    for b in buckets:
+        s = stats[b]
+        win_rate = round(s["wins"] / s["closed"] * 100.0, 1) if s["closed"] > 0 else None
+        avg_ret = round(sum(s["rets"]) / len(s["rets"]), 2) if s["rets"] else None
+        strategy_stats.append(
+            {
+                "strategy": b,
+                "holding": s["holding"],
+                "closed": s["closed"],
+                "win_rate": win_rate,
+                "avg_ret": avg_ret,
+                "pnl": s["pnl"],
+            }
+        )
+
+    return {
+        "ok": True,
+        "account_name": ledger.get("account_name", "AI双核虚拟模拟盘"),
+        "initial_capital": init_cap,
+        "cash": round(cash, 2),
+        "market_value": round(mv_total, 2),
+        "total_equity": total_eq,
+        "return_pct": ret_pct,
+        "position_pct": pos_pct,
+        "consecutive_losses": int(ledger.get("consecutive_losses") or 0),
+        "holdings": holdings_live,
+        "closed_trades": list(reversed(ledger.get("closed_trades", []))),
+        "equity_curve": ledger.get("equity_curve", []),
+        "journal_logs": list(reversed(ledger.get("journal_logs", []))),
+        "strategy_stats": strategy_stats,
+    }
 
 
 @app.get("/")
@@ -245,6 +382,25 @@ def api_holdings_delete(code: str):
 @app.post("/api/holdings/sync")
 def api_holdings_sync(req: HoldingSyncRequest):
     return JSONResponse(sync_holdings_bulk(req.items))
+
+
+@app.get("/api/paper")
+def api_paper_get():
+    return JSONResponse(_build_paper_live())
+
+
+@app.post("/api/paper/sync")
+def api_paper_sync(req: PaperSyncRequest):
+    global _PAPER_MEM
+    with _PAPER_LOCK:
+        _PAPER_MEM = dict(req.ledger)
+        try:
+            _PAPER_REPO_FILE.write_text(
+                json.dumps(_PAPER_MEM, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except Exception:
+            pass
+    return JSONResponse({"ok": True, "synced_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")})
 
 
 if __name__ == "__main__":
